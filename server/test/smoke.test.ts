@@ -85,6 +85,20 @@ describe("SpecForge API smoke", () => {
     assertStrict.ok(orgId);
   });
 
+  it("repeated dev-login never duplicates the free grant", async () => {
+    const before = await json("/me");
+    const login = await json("/auth/dev-login", {
+      method: "POST",
+      headers: { "content-type": "application/json" },
+      body: JSON.stringify({ email: "smoke@specforge.dev", display_name: "Smoke Tester" }),
+    });
+    token = login.access_token;
+    const after = await json("/me");
+    assertStrict.equal(after.credits.balance, before.credits.balance);
+    const user = await repo.findUserByEmail("smoke@specforge.dev");
+    assertStrict.ok(user?.free_credits_granted_at, "one-time grant marker is recorded");
+  });
+
   it("GET /v1/me returns credits", async () => {
     const me = await json("/me");
     assertStrict.equal(me.email, "smoke@specforge.dev");

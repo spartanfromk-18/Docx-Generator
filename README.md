@@ -1,4 +1,4 @@
-# Docx-Generator
+# SpecForge
 
 **AI documentation generator for developers and SaaS builders.** Describe a project idea (or paste the URL of an existing product) and SpecForge produces a complete, internally consistent engineering specification set in minutes:
 
@@ -22,7 +22,7 @@ npm run dev          # API on :8787, web on :5173
 
 Open **http://localhost:5173** → *Continue as demo user* → create a project → **Generate** → watch sections stream live, then export DOCX/ZIP or create a share link.
 
-Seeded demo data (org **Acme Labs**, a completed project with all four documents) is created on first boot.
+Seeded demo data (org **specforge-demo**, user **demo@specforge.dev**, a completed project *Atlas Commerce Replatform* with all four documents) is created on first boot.
 
 ## Production-shaped run (Docker + PostgreSQL 16 + pgvector)
 
@@ -45,6 +45,7 @@ Copy `.env.example` → `.env`. Highlights:
 | `ANTHROPIC_API_KEY` / `OPENAI_API_KEY` | empty | Real providers used when keys are set and listed |
 | `SPECFORGE_MOCK_SPEED` | `1` | Streaming pace multiplier (0 = instant) |
 | `SPECFORGE_FAULTS` | empty | `provider_outage` demos the `paused_provider` circuit-breaker state |
+| `STRIPE_WEBHOOK_SECRET` | empty (dev) | Required when `NODE_ENV=production` — the server refuses to boot without it so Stripe webhooks are always signature-verified |
 
 ## Architecture
 
@@ -102,7 +103,7 @@ Base URL `http://localhost:8787/v1`. Mutating requests require an `Idempotency-K
 | `POST /runs/:id/cancel`, `POST /runs/:id/stages/:stage/retry` | Cancel / retry a failed stage |
 | `GET /documents/:id`, `…/versions/:n`, `POST …/versions` | Immutable versions with optimistic concurrency (`409 VERSION_CONFLICT`) |
 | `POST /documents/:id/sections/:sid/regenerate` | Regenerate one section (0.25 credits) |
-| `POST /runs/:id/bundle`, `POST /documents/:id/exports`, `GET /exports/:id(/file)` | ZIP bundle + DOCX/MD exports |
+| `POST /runs/:id/bundle`, `POST /documents/:id/exports`, `GET /exports/:id` | ZIP bundle + DOCX/MD exports (download URL returned as `download`) |
 | `POST /documents/:id/share-links`, `GET /s/:token` | Share links (256-bit token, hash-stored, optional password) |
 | `GET /billing/credits`, `POST /billing/checkout`, `POST /webhooks/stripe` | Ledger, mock checkout, idempotent webhook |
 
@@ -111,8 +112,8 @@ Base URL `http://localhost:8787/v1`. Mutating requests require an `Idempotency-K
 ```
 specforge/
 ├─ scripts/            init_db.sql (spec DDL), dev.mjs (runs api+web)
-├─ server/             Fastify API — see README in server/
-├─ web/                React SPA — see README in web/
+├─ server/             Fastify API (node --test suites in server/test/)
+├─ web/                React SPA (Vite, TanStack Query)
 ├─ docker-compose.yml  Postgres 16 + pgvector, server, web
 └─ .env.example
 ```
@@ -132,16 +133,15 @@ git push -u origin main
 
 | Area | Status | Notes |
 |------|--------|-------|
-| Auth (dev-login, RS256 JWT, JWKS, API keys) | REAL | Fully implemented and tested |
-| Credits ledger (reserve → settle/release) | REAL | Fully implemented and tested |
-| DOCX / MD / ZIP export | REAL | AST-based DOCX via `docx` package; tested end to end |
-| Crawler (SSRF-guarded, robots.txt, palette/fonts/nav) | REAL | Code implemented; not yet tested on a live URL |
+| Auth (dev-login, RS256 JWT, JWKS, API keys) | REAL, TESTED | Smoke + DB-safety suites pass on both backends |
+| Credits ledger (reserve → settle/release) | REAL, TESTED | Exactly-once free grant and duplicate settlement-key tests pass on Postgres (`server/test/db-safety.test.ts`) |
+| DOCX / MD / ZIP export | REAL, TESTED | `server/test/exports.test.ts`: DOCX is a valid OOXML zip with `word/document.xml`, ZIP bundle contains PRD/SCHEMA md+docx + `schema.sql` |
+| Crawler SSRF guard | REAL, TESTED | `crawler.test.ts` + `crawl-security.test.ts`: private IPv4/IPv6, `169.254.169.254`, DNS rebinding (every resolved address checked), redirect-to-internal, robots.txt, prompt-injection scan |
+| Crawler on a live public URL | NOT YET TESTED | Guard is unit-tested with injected DNS/fetch; no real crawl performed in tests |
 | LLM (Anthropic / OpenAI / mock) | MOCK BY DEFAULT | `mock` provider is deterministic and offline; real adapters exist behind `ANTHROPIC_API_KEY`/`OPENAI_API_KEY` |
-| Database (PostgreSQL + RLS) | MOCK BY DEFAULT | `USE_MEMORY_DB=true` in dev; Postgres repo exists, untested (no Docker on this machine) |
-| Stripe (checkout + webhooks) | MOCK BY DEFAULT | Grants credits in dev; no real charges |
-| Postgres via Docker | NOT YET TESTED | `docker-compose.yml` + `scripts/init_db.sql` exist; couldn't run here |
-| Reference Mode on a live URL | NOT YET TESTED | Crawler code written; needs a public URL + Pro org |
-| UI flow tests | NOT YET TESTED | 5 API smoke tests pass; no browser test runner yet |
+| Database (PostgreSQL 16 + pgvector + RLS) | REAL, TESTED | CI runs the full suite with `USE_MEMORY_DB=false` against a `pgvector/pgvector:pg16` service after loading `scripts/init_db.sql` (`.github/workflows/ci.yml`); also verified locally on PostgreSQL 16.14 + pgvector 0.8.7: 56/56 tests pass, RLS/FORCE RLS + append-only ledger + role grants verified |
+| Stripe webhooks | REAL, TESTED | `server/test/stripe.test.ts`: valid/invalid/tampered/missing signatures and duplicate event ids; server refuses to boot in production without `STRIPE_WEBHOOK_SECRET`. Checkout itself is mock in dev — no real charges |
+| UI flow tests | NOT YET TESTED | 56 server tests pass (API smoke incl.); no browser test runner yet |
 | Email / magic-link login | NOT BUILT | Dev login (`POST /v1/auth/dev-login`) is the auth entry point |
 
 ## Spec compliance map

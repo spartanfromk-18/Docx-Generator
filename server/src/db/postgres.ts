@@ -1,6 +1,6 @@
 import { existsSync, readFileSync } from "node:fs";
 import { join } from "node:path";
-import { Pool, type QueryResult, type QueryResultRow } from "pg";
+import { Pool, types, type QueryResult, type QueryResultRow } from "pg";
 import { env } from "../env.js";
 import { nowIso, uuidv7 } from "../util.js";
 import { InsufficientCredits, type CreateVersionOutcome, type NewVersionResult, type Repo } from "./repo.js";
@@ -14,6 +14,10 @@ import type {
 
 const r2 = (n: number) => Math.round(n * 100) / 100;
 
+// int8 (bigint counters like tokens_in) comes back as a string by default, which
+// breaks arithmetic in the runner ("500" + 600 === "500600"). Parse to number.
+types.setTypeParser(20, (val: string | null) => (val === null ? null : Number(val)));
+
 /** Query function handed to transaction callbacks. */
 type Q = (sql: string, params?: unknown[]) => Promise<QueryResult>;
 
@@ -24,10 +28,16 @@ type Q = (sql: string, params?: unknown[]) => Promise<QueryResult>;
  * depth. scripts/init_db.sql is applied on first boot if the schema is absent.
  */
 
-function camelize(row: QueryResultRow): Record<string, unknown> {
+/**
+ * pg already returns snake_case column names, which is the Repo contract (the
+ * memory backend stores snake_case rows and every route relies on it). bytea
+ * columns come back as Buffer — normalize them to hex strings so both backends
+ * expose identical row shapes (secret_hash, token_hash, *_sha256).
+ */
+function rowOf(row: QueryResultRow): Record<string, unknown> {
   const out: Record<string, unknown> = {};
   for (const [k, v] of Object.entries(row)) {
-    out[k.replace(/_([a-z0-9])/g, (_, c: string) => c.toUpperCase())] = v;
+    out[k] = Buffer.isBuffer(v) ? v.toString("hex") : v;
   }
   return out;
 }
@@ -59,6 +69,16 @@ export class PostgresRepo implements Repo {
           await adminClient.query(ddl);
           console.log("[db] applied scripts/init_db.sql");
         }
+        // Partition maintenance, idempotent on every boot: the DDL pre-creates a fixed
+        // window, but inserts with created_at = now() fail with "no partition found"
+        // once that window ends (outbox daily partitions run out after 14 days). A cron
+        // normally does this in production; doing it here keeps the app self-healing.
+        await adminClient.query(`
+          SELECT create_range_partitions('crawl_pages',  date_trunc('month', now())::date, 13, interval '1 month', 'YYYY_MM');
+          SELECT create_range_partitions('usage_ledger', date_trunc('month', now())::date, 13, interval '1 month', 'YYYY_MM');
+          SELECT create_range_partitions('audit_logs',   date_trunc('month', now())::date, 13, interval '1 month', 'YYYY_MM');
+          SELECT create_range_partitions('outbox_events', now()::date, 15, interval '1 day', 'YYYY_MM_DD');
+        `);
         // Dev bootstrap: give the spec roles logins (production provisions secrets instead).
         await adminClient.query(`ALTER ROLE app_api LOGIN PASSWORD '${env.dbRolePasswordApi.replace(/'/g, "")}'`);
         await adminClient.query(`ALTER ROLE app_system LOGIN PASSWORD '${env.dbRolePasswordSystem.replace(/'/g, "")}'`);
@@ -144,11 +164,11 @@ export class PostgresRepo implements Repo {
   // ===== identity & tenancy =====
   async findUserByEmail(email: string): Promise<UserRow | null> {
     const r = await this.one<Record<string, unknown>>(null, "SELECT * FROM users WHERE email = $1 AND deleted_at IS NULL LIMIT 1", [email]);
-    return r ? (camelize(r) as unknown as UserRow) : null;
+    return r ? (rowOf(r) as unknown as UserRow) : null;
   }
   async findUserById(id: string): Promise<UserRow | null> {
     const r = await this.one<Record<string, unknown>>(null, "SELECT * FROM users WHERE id = $1 AND deleted_at IS NULL LIMIT 1", [id]);
-    return r ? (camelize(r) as unknown as UserRow) : null;
+    return r ? (rowOf(r) as unknown as UserRow) : null;
   }
   async insertUser(u: Partial<UserRow> & Pick<UserRow, "email" | "idp_subject">): Promise<UserRow> {
     const r = await this.one<Record<string, unknown>>(
@@ -157,7 +177,7 @@ export class PostgresRepo implements Repo {
        VALUES ($1,$2,$3,$4,$5,$6,$7,$8) RETURNING *`,
       [u.id ?? uuidv7(), u.email, u.email_verified_at ?? null, u.display_name ?? null, u.idp_subject, u.locale ?? "en", u.risk_score ?? 0, u.free_credits_granted_at ?? null],
     );
-    return camelize(r as QueryResultRow) as unknown as UserRow;
+    return rowOf(r as QueryResultRow) as unknown as UserRow;
   }
   async markFreeCreditsGranted(userId: string): Promise<void> {
     await this.exec(null, "UPDATE users SET free_credits_granted_at = now() WHERE id = $1", [userId]);
@@ -168,7 +188,7 @@ export class PostgresRepo implements Repo {
         `INSERT INTO organizations (id, name, slug, plan, data_region, is_personal) VALUES ($1,$2,$3,$4,$5,$6) RETURNING *`,
         [org.id ?? uuidv7(), org.name, org.slug, org.plan ?? "free", org.data_region ?? "us", org.is_personal ?? true],
       );
-      const o = camelize(orgRow.rows[0]) as unknown as OrgRow;
+      const o = rowOf(orgRow.rows[0]) as unknown as OrgRow;
       await q(`INSERT INTO memberships (org_id, user_id, role) VALUES ($1,$2,$3)`, [o.id, userId, role]);
       await q(`INSERT INTO credit_accounts (org_id) VALUES ($1) ON CONFLICT (org_id) DO NOTHING`, [o.id]);
       return o;
@@ -176,11 +196,11 @@ export class PostgresRepo implements Repo {
   }
   async findOrgById(orgId: string): Promise<OrgRow | null> {
     const r = await this.one<Record<string, unknown>>(null, "SELECT * FROM organizations WHERE id = $1 AND deleted_at IS NULL", [orgId]);
-    return r ? (camelize(r) as unknown as OrgRow) : null;
+    return r ? (rowOf(r) as unknown as OrgRow) : null;
   }
   async findOrgBySlug(slug: string): Promise<OrgRow | null> {
     const r = await this.one<Record<string, unknown>>(null, "SELECT * FROM organizations WHERE slug = $1 AND deleted_at IS NULL", [slug]);
-    return r ? (camelize(r) as unknown as OrgRow) : null;
+    return r ? (rowOf(r) as unknown as OrgRow) : null;
   }
   async listOrgsForUser(userId: string): Promise<{ org: OrgRow; role: Role }[]> {
     const rows = await this.many<Record<string, unknown>>(
@@ -190,13 +210,13 @@ export class PostgresRepo implements Repo {
       [userId],
     );
     return rows.map((row) => {
-      const org = camelize(row) as unknown as OrgRow;
+      const org = rowOf(row) as unknown as OrgRow;
       return { org, role: row.member_role as Role };
     });
   }
   async findMembership(orgId: string, userId: string): Promise<MembershipRow | null> {
     const r = await this.one<Record<string, unknown>>(null, "SELECT * FROM memberships WHERE org_id = $1 AND user_id = $2 LIMIT 1", [orgId, userId]);
-    return r ? (camelize(r) as unknown as MembershipRow) : null;
+    return r ? (rowOf(r) as unknown as MembershipRow) : null;
   }
   async listMembers(orgId: string): Promise<{ membership: MembershipRow; user: Pick<UserRow, "id" | "email" | "display_name"> }[]> {
     const rows = await this.many<Record<string, unknown>>(
@@ -205,7 +225,7 @@ export class PostgresRepo implements Repo {
       [orgId],
     );
     return rows.map((row) => {
-      const membership = camelize({ ...row, email: undefined, display_name: undefined }) as unknown as MembershipRow;
+      const membership = rowOf({ ...row, email: undefined, display_name: undefined }) as unknown as MembershipRow;
       return { membership, user: { id: row.user_id as string, email: row.email as string, display_name: row.display_name as string | null } };
     });
   }
@@ -221,11 +241,11 @@ export class PostgresRepo implements Repo {
        VALUES ($1,$2,$3,$4,$5,$6,$7,$8) RETURNING *`,
       [k.id, k.org_id, k.created_by, k.name, k.prefix, k.secret_hash, k.scopes, k.expires_at],
     );
-    return camelize(r as QueryResultRow) as unknown as ApiKeyRow;
+    return rowOf(r as QueryResultRow) as unknown as ApiKeyRow;
   }
   async findApiKeyByPrefix(prefix: string): Promise<ApiKeyRow | null> {
     const r = await this.one<Record<string, unknown>>(null, "SELECT * FROM api_keys WHERE prefix = $1 AND revoked_at IS NULL LIMIT 1", [prefix]);
-    return r ? (camelize(r) as unknown as ApiKeyRow) : null;
+    return r ? (rowOf(r) as unknown as ApiKeyRow) : null;
   }
   async touchApiKey(id: string): Promise<void> {
     await this.exec(null, "UPDATE api_keys SET last_used_at = now() WHERE id = $1", [id]);
@@ -236,7 +256,7 @@ export class PostgresRepo implements Repo {
   }
   async listApiKeys(orgId: string): Promise<ApiKeyRow[]> {
     const rows = await this.many<Record<string, unknown>>(orgId, "SELECT * FROM api_keys WHERE org_id = $1 ORDER BY created_at DESC", [orgId]);
-    return rows.map((r) => camelize(r) as unknown as ApiKeyRow);
+    return rows.map((r) => rowOf(r) as unknown as ApiKeyRow);
   }
 
   // ===== projects =====
@@ -247,11 +267,11 @@ export class PostgresRepo implements Repo {
        VALUES ($1,$2,$3,$4,$5,$6,$7) RETURNING *`,
       [p.id, p.org_id, p.created_by, p.name, p.description, p.idea_text, p.language],
     );
-    return camelize(r as QueryResultRow) as unknown as ProjectRow;
+    return rowOf(r as QueryResultRow) as unknown as ProjectRow;
   }
   async getProject(orgId: string, id: string): Promise<ProjectRow | null> {
     const r = await this.one<Record<string, unknown>>(orgId, "SELECT * FROM projects WHERE org_id = $1 AND id = $2 AND deleted_at IS NULL", [orgId, id]);
-    return r ? (camelize(r) as unknown as ProjectRow) : null;
+    return r ? (rowOf(r) as unknown as ProjectRow) : null;
   }
   async listProjects(orgId: string, opts: { q?: string; cursor?: string | null; limit: number }) {
     const cursorTuple = opts.cursor
@@ -267,7 +287,7 @@ export class PostgresRepo implements Repo {
        LIMIT $5`,
       [orgId, opts.q ?? null, cursorTuple?.[0] ?? null, cursorTuple?.[1] ?? null, opts.limit + 1],
     );
-    const items = rows.slice(0, opts.limit).map((r) => camelize(r) as unknown as ProjectRow);
+    const items = rows.slice(0, opts.limit).map((r) => rowOf(r) as unknown as ProjectRow);
     const last = items.at(-1);
     return { items, nextCursor: rows.length > opts.limit && last ? Buffer.from(`${last.updated_at}|${last.id}`).toString("base64url") : null };
   }
@@ -281,7 +301,7 @@ export class PostgresRepo implements Repo {
        WHERE org_id = $1 AND id = $2 AND deleted_at IS NULL RETURNING *`,
       [orgId, id, patch.name ?? null, patch.description ?? null, patch.language ?? null],
     );
-    return r ? (camelize(r) as unknown as ProjectRow) : null;
+    return r ? (rowOf(r) as unknown as ProjectRow) : null;
   }
   async softDeleteProject(orgId: string, id: string): Promise<boolean> {
     const n = await this.exec(orgId, "UPDATE projects SET deleted_at = now() WHERE org_id = $1 AND id = $2 AND deleted_at IS NULL", [orgId, id]);
@@ -317,15 +337,15 @@ export class PostgresRepo implements Repo {
        VALUES ($1,$2,$3,$4,$5,$6,$7,$8,$9,$10,$11) RETURNING *`,
       [s.id, s.org_id, s.project_id, s.url, s.host, s.status, s.attested_by, s.attested_at, s.max_pages, JSON.stringify(s.stats ?? {}), s.crawl_started_at],
     );
-    return camelize(r as QueryResultRow) as unknown as SourceRow;
+    return rowOf(r as QueryResultRow) as unknown as SourceRow;
   }
   async getSource(orgId: string, id: string): Promise<SourceRow | null> {
     const r = await this.one<Record<string, unknown>>(orgId, "SELECT * FROM reference_sources WHERE org_id = $1 AND id = $2", [orgId, id]);
-    return r ? (camelize(r) as unknown as SourceRow) : null;
+    return r ? (rowOf(r) as unknown as SourceRow) : null;
   }
   async getSourceSystem(sourceId: string): Promise<SourceRow | null> {
     const r = await this.one<Record<string, unknown>>(null, "SELECT * FROM reference_sources WHERE id = $1", [sourceId]);
-    return r ? (camelize(r) as unknown as SourceRow) : null;
+    return r ? (rowOf(r) as unknown as SourceRow) : null;
   }
   async listSourcesByProject(orgId: string, projectId: string): Promise<SourceRow[]> {
     const rows = await this.many<Record<string, unknown>>(
@@ -333,7 +353,7 @@ export class PostgresRepo implements Repo {
       "SELECT * FROM reference_sources WHERE org_id = $1 AND project_id = $2 ORDER BY created_at DESC",
       [orgId, projectId],
     );
-    return rows.map((r) => camelize(r) as unknown as SourceRow);
+    return rows.map((r) => rowOf(r) as unknown as SourceRow);
   }
   async updateSource(orgId: string, id: string, patch: Partial<SourceRow>): Promise<SourceRow | null> {
     const r = await this.one<Record<string, unknown>>(
@@ -352,7 +372,7 @@ export class PostgresRepo implements Repo {
        patch.crawl_started_at ?? null, patch.crawl_finished_at ?? null,
        patch.confirmed_at ?? null, patch.reuse_until ?? null],
     );
-    return r ? (camelize(r) as unknown as SourceRow) : null;
+    return r ? (rowOf(r) as unknown as SourceRow) : null;
   }
   async insertCrawlPages(rows: CrawlPageRowLite[]): Promise<void> {
     if (rows.length === 0) return;
@@ -374,14 +394,7 @@ export class PostgresRepo implements Repo {
       "SELECT * FROM crawl_pages WHERE org_id = $1 AND source_id = $2 ORDER BY depth, created_at",
       [orgId, sourceId],
     );
-    return rows.map((row) => {
-      const c = camelize(row) as Record<string, unknown>;
-      return {
-        ...c,
-        url_sha256: Buffer.from(row.url_sha256 as Buffer).toString("hex"),
-        content_sha256: row.content_sha256 ? Buffer.from(row.content_sha256 as Buffer).toString("hex") : null,
-      } as unknown as CrawlPageRowLite;
-    });
+    return rows.map((row) => rowOf(row) as unknown as CrawlPageRowLite);
   }
   async upsertDesignExtraction(row: DesignExtractionRow): Promise<DesignExtractionRow> {
     const r = await this.one<Record<string, unknown>>(
@@ -397,11 +410,11 @@ export class PostgresRepo implements Repo {
        JSON.stringify(row.information_arch), JSON.stringify(row.flows), JSON.stringify(row.tech_hints),
        row.injection_suspected, row.model],
     );
-    return camelize(r as QueryResultRow) as unknown as DesignExtractionRow;
+    return rowOf(r as QueryResultRow) as unknown as DesignExtractionRow;
   }
   async getDesignExtraction(orgId: string, sourceId: string): Promise<DesignExtractionRow | null> {
     const r = await this.one<Record<string, unknown>>(orgId, "SELECT * FROM design_extractions WHERE org_id = $1 AND source_id = $2", [orgId, sourceId]);
-    return r ? (camelize(r) as unknown as DesignExtractionRow) : null;
+    return r ? (rowOf(r) as unknown as DesignExtractionRow) : null;
   }
 
   // ===== runs & stages =====
@@ -452,7 +465,7 @@ export class PostgresRepo implements Repo {
     return r ? this.runFromRow(r) : null;
   }
   private runFromRow(r: Record<string, unknown>): RunRow {
-    const c = camelize(r) as Record<string, unknown>;
+    const c = rowOf(r) as Record<string, unknown>;
     return {
       ...(c as unknown as RunRow),
       input: typeof r.input === "string" ? JSON.parse(r.input as string) : ((r.input as RunRow["input"]) ?? {}),
@@ -476,7 +489,7 @@ export class PostgresRepo implements Repo {
          input = COALESCE($4, input),
          language = COALESCE($5, language),
          glossary = COALESCE($6, glossary),
-         credits_settled = COALESCE($7, credits_settled),
+         credits_settled = LEAST(COALESCE($16, credits_reserved), COALESCE($7, credits_settled)),
          tokens_in = COALESCE($8, tokens_in),
          tokens_out = COALESCE($9, tokens_out),
          llm_calls = COALESCE($10, llm_calls),
@@ -530,7 +543,7 @@ export class PostgresRepo implements Repo {
     return rows.map((r) => this.stageFromRow(r));
   }
   private stageFromRow(r: Record<string, unknown>): StageRow {
-    const c = camelize(r) as Record<string, unknown>;
+    const c = rowOf(r) as Record<string, unknown>;
     return {
       ...(c as unknown as StageRow),
       output_ref: typeof r.output_ref === "string" ? JSON.parse(r.output_ref as string) : ((r.output_ref as Record<string, unknown>) ?? {}),
@@ -620,7 +633,7 @@ export class PostgresRepo implements Repo {
       await q(
         `UPDATE generation_runs SET
            tokens_in = tokens_in + $3, tokens_out = tokens_out + $4, llm_calls = llm_calls + 1,
-           credits_settled = credits_settled + $5,
+           credits_settled = LEAST(COALESCE($13, credits_reserved), credits_settled + $5),
            input = COALESCE($6, input), language = COALESCE($7, language), glossary = COALESCE($8, glossary),
            injection_suspected = COALESCE($9, injection_suspected),
            status = COALESCE($10, status), started_at = COALESCE($11, started_at),
@@ -677,7 +690,7 @@ export class PostgresRepo implements Repo {
   // ===== documents, versions, sections =====
   async getDocument(orgId: string, id: string): Promise<DocumentRow | null> {
     const r = await this.one<Record<string, unknown>>(orgId, "SELECT * FROM documents WHERE org_id = $1 AND id = $2 AND deleted_at IS NULL", [orgId, id]);
-    return r ? (camelize(r) as unknown as DocumentRow) : null;
+    return r ? (rowOf(r) as unknown as DocumentRow) : null;
   }
   async listDocumentsByProject(orgId: string, projectId: string): Promise<DocumentRow[]> {
     const rows = await this.many<Record<string, unknown>>(
@@ -685,7 +698,7 @@ export class PostgresRepo implements Repo {
       "SELECT * FROM documents WHERE org_id = $1 AND project_id = $2 AND deleted_at IS NULL ORDER BY created_at",
       [orgId, projectId],
     );
-    return rows.map((r) => camelize(r) as unknown as DocumentRow);
+    return rows.map((r) => rowOf(r) as unknown as DocumentRow);
   }
   async getDocumentVersion(orgId: string, documentId: string, versionNo: number | "current"): Promise<NewVersionResult | null> {
     return this.tx(orgId, async (q) => {
@@ -695,10 +708,9 @@ export class PostgresRepo implements Repo {
         ? await q("SELECT * FROM document_versions WHERE org_id = $1 AND id = $2", [orgId, (doc.rows[0] as { current_version_id: string }).current_version_id])
         : await q("SELECT * FROM document_versions WHERE org_id = $1 AND document_id = $2 AND version_no = $3", [orgId, documentId, versionNo]);
       if (v.rowCount === 0) return null;
-      const version = camelize(v.rows[0]) as unknown as DocumentVersionRow;
-      version.content_sha256 = Buffer.from(v.rows[0].content_sha256 as Buffer).toString("hex");
+      const version = rowOf(v.rows[0]) as unknown as DocumentVersionRow;
       const sections = (await q("SELECT * FROM document_sections WHERE org_id = $1 AND version_id = $2 ORDER BY ordinal", [orgId, version.id])).rows
-        .map((r) => camelize(r) as unknown as DocumentSectionRow);
+        .map((r) => rowOf(r) as unknown as DocumentSectionRow);
       return { version, sections };
     });
   }
@@ -708,11 +720,7 @@ export class PostgresRepo implements Repo {
       "SELECT * FROM document_versions WHERE org_id = $1 AND document_id = $2 ORDER BY version_no DESC",
       [orgId, documentId],
     );
-    return rows.map((r) => {
-      const v = camelize(r) as unknown as DocumentVersionRow;
-      v.content_sha256 = Buffer.from(r.content_sha256 as Buffer).toString("hex");
-      return v;
-    });
+    return rows.map((r) => rowOf(r) as unknown as DocumentVersionRow);
   }
   async createNewVersion(
     orgId: string, documentId: string, baseVersionNo: number, edits: Map<string, string>,
@@ -799,14 +807,13 @@ export class PostgresRepo implements Repo {
     return this.tx(orgId, async (q) => {
       const sec = await q("SELECT * FROM document_sections WHERE org_id = $1 AND id = $2", [orgId, sectionId]);
       if (sec.rowCount === 0) return null;
-      const section = camelize(sec.rows[0]) as unknown as DocumentSectionRow;
+      const section = rowOf(sec.rows[0]) as unknown as DocumentSectionRow;
       const ver = await q("SELECT * FROM document_versions WHERE org_id = $1 AND id = $2", [orgId, section.version_id]);
       if (ver.rowCount === 0) return null;
-      const version = camelize(ver.rows[0]) as unknown as DocumentVersionRow;
-      version.content_sha256 = Buffer.from(ver.rows[0].content_sha256 as Buffer).toString("hex");
+      const version = rowOf(ver.rows[0]) as unknown as DocumentVersionRow;
       const docRes = await q("SELECT * FROM documents WHERE org_id = $1 AND id = $2 AND deleted_at IS NULL", [orgId, version.document_id]);
       if (docRes.rowCount === 0) return null;
-      const document = camelize(docRes.rows[0]) as unknown as DocumentRow;
+      const document = rowOf(docRes.rows[0]) as unknown as DocumentRow;
       return { section, version, document };
     });
   }
@@ -819,11 +826,11 @@ export class PostgresRepo implements Repo {
        VALUES ($1,$2,$3,$4,$5,$6,$7,$8,$9,$10,$11) RETURNING *`,
       [e.id, e.org_id, e.document_id, e.run_id, e.requested_by, e.format, e.status, e.s3_key, e.size_bytes, e.error_code, e.expires_at],
     );
-    return camelize(r as QueryResultRow) as unknown as ExportRow;
+    return rowOf(r as QueryResultRow) as unknown as ExportRow;
   }
   async getExport(orgId: string, id: string): Promise<ExportRow | null> {
     const r = await this.one<Record<string, unknown>>(orgId, "SELECT * FROM exports WHERE org_id = $1 AND id = $2", [orgId, id]);
-    return r ? (camelize(r) as unknown as ExportRow) : null;
+    return r ? (rowOf(r) as unknown as ExportRow) : null;
   }
   async updateExport(orgId: string, id: string, patch: Partial<ExportRow>): Promise<ExportRow | null> {
     const r = await this.one<Record<string, unknown>>(
@@ -833,7 +840,7 @@ export class PostgresRepo implements Repo {
        WHERE org_id = $1 AND id = $2 RETURNING *`,
       [orgId, id, patch.status ?? null, patch.s3_key ?? null, patch.size_bytes ?? null, patch.error_code ?? null, patch.expires_at ?? null],
     );
-    return r ? (camelize(r) as unknown as ExportRow) : null;
+    return r ? (rowOf(r) as unknown as ExportRow) : null;
   }
 
   // ===== share links =====
@@ -844,16 +851,16 @@ export class PostgresRepo implements Repo {
        VALUES ($1,$2,$3,$4,$5,$6,$7) RETURNING *`,
       [s.id, s.org_id, s.document_id, s.created_by, Buffer.from(s.token_hash, "hex"), s.password_hash, s.expires_at],
     );
-    return camelize(r as QueryResultRow) as unknown as ShareLinkRow;
+    return rowOf(r as QueryResultRow) as unknown as ShareLinkRow;
   }
   async findShareLinkByTokenHash(tokenHash: string): Promise<{ link: ShareLinkRow; document: DocumentRow } | null> {
     return this.tx(null, async (q) => {
       const res = await q("SELECT * FROM share_links WHERE token_hash = $1 LIMIT 1", [Buffer.from(tokenHash, "hex")]);
       if (res.rowCount === 0) return null;
-      const link = camelize(res.rows[0]) as unknown as ShareLinkRow;
+      const link = rowOf(res.rows[0]) as unknown as ShareLinkRow;
       const docRes = await q("SELECT * FROM documents WHERE id = $1 AND deleted_at IS NULL", [link.document_id]);
       if (docRes.rowCount === 0) return null;
-      return { link, document: camelize(docRes.rows[0]) as unknown as DocumentRow };
+      return { link, document: rowOf(docRes.rows[0]) as unknown as DocumentRow };
     });
   }
   async revokeShareLink(orgId: string, id: string): Promise<boolean> {
@@ -868,7 +875,7 @@ export class PostgresRepo implements Repo {
   async getIdempotency(orgId: string, idemKey: string): Promise<IdempotencyRow | null> {
     const r = await this.one<Record<string, unknown>>(orgId, "SELECT * FROM idempotency_keys WHERE org_id = $1 AND idem_key = $2", [orgId, idemKey]);
     if (!r) return null;
-    const c = camelize(r) as Record<string, unknown>;
+    const c = rowOf(r) as Record<string, unknown>;
     return {
       ...(c as unknown as IdempotencyRow),
       response_body: r.response_body ?? null,
@@ -894,14 +901,14 @@ export class PostgresRepo implements Repo {
 
   // ===== credits ledger =====
   async getCreditAccount(orgId: string): Promise<CreditAccountRow> {
-    const r = await this.one<Record<string, unknown>>(null, "SELECT * FROM credit_accounts WHERE org_id = $1", [orgId]);
-    if (r) return camelize(r) as unknown as CreditAccountRow;
+    const r = await this.one<Record<string, unknown>>(orgId, "SELECT * FROM credit_accounts WHERE org_id = $1", [orgId]);
+    if (r) return rowOf(r) as unknown as CreditAccountRow;
     const created = await this.one<Record<string, unknown>>(
-      null,
+      orgId,
       `INSERT INTO credit_accounts (org_id) VALUES ($1) ON CONFLICT (org_id) DO UPDATE SET org_id = EXCLUDED.org_id RETURNING *`,
       [orgId],
     );
-    return camelize(created as QueryResultRow) as unknown as CreditAccountRow;
+    return rowOf(created as QueryResultRow) as unknown as CreditAccountRow;
   }
   async reserveCredits(orgId: string, amount: number): Promise<{ balance: number; reserved: number }> {
     const r = await this.one<{ balance: string; reserved: string }>(
@@ -933,6 +940,8 @@ export class PostgresRepo implements Repo {
   }
   async grantCredits(orgId: string, amount: number, ledgerKey: string, meta: Record<string, unknown>): Promise<boolean> {
     return this.tx(null, async (q) => {
+      // Serialize the check and insert per key so concurrent retries cannot both grant.
+      await q("SELECT pg_advisory_xact_lock(hashtext($1), hashtext($2))", [orgId, ledgerKey]);
       const dup = await q(`SELECT 1 FROM usage_ledger WHERE org_id = $1 AND ledger_key = $2 LIMIT 1`, [orgId, ledgerKey]);
       if (dup.rowCount && dup.rowCount > 0) return false;
       const acc = await q(
@@ -954,7 +963,7 @@ export class PostgresRepo implements Repo {
       "SELECT * FROM usage_ledger WHERE org_id = $1 ORDER BY created_at DESC LIMIT $2",
       [orgId, limit],
     );
-    return rows.map((r) => camelize(r) as unknown as LedgerRow);
+    return rows.map((r) => rowOf(r) as unknown as LedgerRow);
   }
 
   // ===== subscriptions & webhooks =====
@@ -970,11 +979,11 @@ export class PostgresRepo implements Repo {
        RETURNING *`,
       [s.id, s.org_id, s.stripe_customer_id, s.stripe_subscription_id, s.plan, s.status, s.current_period_end, s.last_event_at],
     );
-    return camelize(r as QueryResultRow) as unknown as SubscriptionRow;
+    return rowOf(r as QueryResultRow) as unknown as SubscriptionRow;
   }
   async getSubscription(orgId: string): Promise<SubscriptionRow | null> {
-    const r = await this.one<Record<string, unknown>>(null, "SELECT * FROM subscriptions WHERE org_id = $1", [orgId]);
-    return r ? (camelize(r) as unknown as SubscriptionRow) : null;
+    const r = await this.one<Record<string, unknown>>(orgId, "SELECT * FROM subscriptions WHERE org_id = $1", [orgId]);
+    return r ? (rowOf(r) as unknown as SubscriptionRow) : null;
   }
   async insertWebhookEvent(w: WebhookEventRow): Promise<boolean> {
     const n = await this.exec(

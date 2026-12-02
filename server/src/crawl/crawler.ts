@@ -1,5 +1,5 @@
 import { createHash } from "node:crypto";
-import { guardedFetch } from "./urlGuard.js";
+import { guardedFetch, type GuardDeps } from "./urlGuard.js";
 import { nowIso, stripTags, uuidv7 } from "../util.js";
 import type { CrawlPageRowLite } from "../db/repo.js";
 import type { SkipReason } from "../types.js";
@@ -36,9 +36,9 @@ interface RawPage {
 const MAX_HTML_BYTES = 5 * 1024 * 1024;
 const UA_DISALLOW: [RegExp, string[]][] = [];
 
-export async function fetchRobots(origin: string): Promise<string[]> {
+export async function fetchRobots(origin: string, deps: GuardDeps = {}): Promise<string[]> {
   try {
-    const res = await guardedFetch(`${origin}/robots.txt`, { timeoutMs: 5000 });
+    const res = await guardedFetch(`${origin}/robots.txt`, { timeoutMs: 5000, ...deps });
     if (!res.ok) return [];
     const text = await res.text();
     const disallow: string[] = [];
@@ -170,12 +170,12 @@ const sleep = (ms: number) => new Promise((r) => setTimeout(r, ms));
 export async function crawlSource(
   startUrl: string,
   maxPages: number,
-  opts: { perPageDelayMs?: number } = {},
+  opts: { perPageDelayMs?: number } & GuardDeps = {},
 ): Promise<CrawlResult> {
   const started = Date.now();
   const delay = opts.perPageDelayMs ?? 1000; // 1 req/s per host (PRD compliance)
   const origin = new URL(startUrl).origin;
-  const robots = await fetchRobots(origin);
+  const robots = await fetchRobots(origin, opts);
 
   const pages: RawPage[] = [];
   const seen = new Set<string>([startUrl]);
@@ -190,7 +190,7 @@ export async function crawlSource(
       continue;
     }
     try {
-      const res = await guardedFetch(url, { timeoutMs: 20_000 });
+      const res = await guardedFetch(url, { timeoutMs: 20_000, lookupFn: opts.lookupFn, fetchFn: opts.fetchFn });
       const lenHeader = Number(res.headers.get("content-length") ?? "0");
       if (lenHeader > MAX_HTML_BYTES) {
         pages.push({ url, depth, status: res.status, html: null, skipReason: "TIMEOUT", title: null });
@@ -237,7 +237,7 @@ export async function crawlSource(
       try {
         const cssUrl = new URL(href, homeRaw.url).toString();
         if (new URL(cssUrl).origin !== origin) continue;
-        const res = await guardedFetch(cssUrl, { timeoutMs: 8000 });
+        const res = await guardedFetch(cssUrl, { timeoutMs: 8000, lookupFn: opts.lookupFn, fetchFn: opts.fetchFn });
         if (res.ok) css += (await res.text()).slice(0, 200_000);
       } catch {
         /* stylesheet optional */

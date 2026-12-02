@@ -8,6 +8,19 @@ import { CREDIT_PACKS, PLANS } from "../services/credits.js";
 import { writeAudit, auditEntry } from "../services/audit.js";
 import { uuidv7, nowIso } from "../util.js";
 
+/**
+ * Production boot guard: in production the Stripe webhook endpoint must verify
+ * signatures, so STRIPE_WEBHOOK_SECRET is mandatory — refuse to start without
+ * it rather than accept forged events that could grant credits.
+ */
+export function assertStripeWebhookConfig(nodeEnv: string, secret: string | null | undefined): void {
+  if (nodeEnv === "production" && !secret?.trim()) {
+    throw new Error(
+      "STRIPE_WEBHOOK_SECRET is required when NODE_ENV=production (refusing to start with unverified Stripe webhooks).",
+    );
+  }
+}
+
 /** Mock checkout completion — mirrors what the Stripe webhook handler grants. */
 async function applyPurchase(repo: Repo, orgId: string, kind: "plan" | "pack", plan?: string, credits?: number): Promise<{ creditsAdded: number; newPlan?: string }> {
   if (kind === "plan" && (plan === "pro" || plan === "team")) {
@@ -109,7 +122,11 @@ export function registerBillingRoutes(app: FastifyInstance, deps: RouteDeps): vo
       }
       const { createHmac, timingSafeEqual } = await import("node:crypto");
       const parts = Object.fromEntries(signature.split(",").map((p) => p.split("=") as [string, string]));
-      const expected = createHmac("sha256", env_stripeSecret()!).update(`${parts.t ?? ""}.${JSON.stringify(payload)}`).digest("hex");
+      const rawBody = (request as typeof request & { rawBody?: Buffer }).rawBody;
+      const expected = createHmac("sha256", env_stripeSecret()!)
+        .update(`${parts.t ?? ""}.`)
+        .update(rawBody ?? Buffer.from(JSON.stringify(payload)))
+        .digest("hex");
       const provided = parts.v1 ?? "";
       if (provided.length !== expected.length || !timingSafeEqual(Buffer.from(provided), Buffer.from(expected))) {
         reply.code(400).send({ received: false, error: "invalid signature" });

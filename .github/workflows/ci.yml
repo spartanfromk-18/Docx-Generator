@@ -9,8 +9,33 @@ on:
 jobs:
   build-and-test:
     runs-on: ubuntu-latest
+    services:
+      postgres:
+        image: pgvector/pgvector:pg16
+        env:
+          POSTGRES_USER: postgres
+          POSTGRES_PASSWORD: postgres
+          POSTGRES_DB: specforge_test
+        ports:
+          - 5432:5432
+        options: >-
+          --health-cmd="pg_isready -U postgres -d specforge_test"
+          --health-interval=10s
+          --health-timeout=5s
+          --health-retries=10
+    env:
+      USE_MEMORY_DB: "false"
+      DATABASE_URL: postgresql://postgres:postgres@localhost:5432/specforge_test
+      DB_ROLE_PASSWORD_API: ci_api_password
+      DB_ROLE_PASSWORD_SYSTEM: ci_system_password
+      JWT_SECRET: ci-test-only-jwt-secret
+      LLM_PROVIDER_ORDER: mock
+      SPECFORGE_MOCK_SPEED: "0"
     steps:
       - uses: actions/checkout@v4
+
+      - name: Load PostgreSQL schema
+        run: psql "$DATABASE_URL" --set=ON_ERROR_STOP=1 --file=scripts/init_db.sql
 
       - name: Setup Node.js
         uses: actions/setup-node@v4
@@ -30,5 +55,18 @@ jobs:
       - name: Typecheck server
         run: npm run typecheck --workspace server
 
-      - name: Run server tests
+      - name: Verify PostgreSQL schema and pgvector
+        run: >-
+          psql "$DATABASE_URL" --set=ON_ERROR_STOP=1
+          --command="DO \$\$ BEGIN
+          IF to_regclass('public.usage_ledger') IS NULL THEN RAISE EXCEPTION 'usage_ledger missing'; END IF;
+          IF to_regclass('public.generation_runs') IS NULL THEN RAISE EXCEPTION 'generation_runs missing'; END IF;
+          IF NOT EXISTS (SELECT 1 FROM pg_extension WHERE extname = 'vector') THEN RAISE EXCEPTION 'pgvector missing'; END IF;
+          IF NOT EXISTS (SELECT 1 FROM pg_policies WHERE tablename = 'projects' AND policyname = 'tenant_isolation') THEN RAISE EXCEPTION 'projects RLS policy missing'; END IF;
+          IF NOT EXISTS (SELECT 1 FROM pg_class WHERE relname = 'projects' AND relrowsecurity AND relforcerowsecurity) THEN RAISE EXCEPTION 'projects FORCE RLS missing'; END IF;
+          IF (SELECT count(*) FROM pg_class WHERE relkind = 'r' AND relispartition = false AND relnamespace = 'public'::regnamespace) <> 24 THEN RAISE EXCEPTION 'expected 24 base tables from init_db.sql'; END IF;
+          IF (SELECT count(*) FROM pg_class WHERE relispartition = true) < 16 THEN RAISE EXCEPTION 'expected hash/range partitions'; END IF;
+          END \$\$;"
+
+      - name: Run server tests (PostgreSQL + RLS)
         run: npm run test --workspace server

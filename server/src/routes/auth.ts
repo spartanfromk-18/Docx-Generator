@@ -56,8 +56,8 @@ export function registerAuthRoutes(app: FastifyInstance, deps: RouteDeps): void 
     // Exactly-once free signup grant (3 credits) — the ledger key enforces uniqueness.
     const fresh = await repo.findUserById(user.id);
     if (fresh && !fresh.free_credits_granted_at) {
-      const granted = await repo.grantCredits(org.id, 3, `free:${user.id}`, { reason: "signup_grant", user_id: user.id });
-      if (granted) await repo.updateRunSystem(`noop-${user.id}`, {}).catch(() => undefined);
+      await repo.grantCredits(org.id, 3, `free:${user.id}`, { reason: "signup_grant", user_id: user.id });
+      await repo.markFreeCreditsGranted(user.id);
     }
 
     const scopes = scopesForRole(role);

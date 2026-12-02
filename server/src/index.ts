@@ -28,7 +28,7 @@ import { registerRunRoutes } from "./routes/runs.js";
 import { registerDocumentRoutes } from "./routes/documents.js";
 import { registerExportRoutes } from "./routes/exports.js";
 import { registerShareRoutes } from "./routes/share.js";
-import { registerBillingRoutes } from "./routes/billing.js";
+import { assertStripeWebhookConfig, registerBillingRoutes } from "./routes/billing.js";
 import { registerApiKeyRoutes } from "./routes/apiKeys.js";
 import { registerHealthRoutes } from "./routes/health.js";
 import { seed } from "./seed.js";
@@ -42,11 +42,33 @@ export interface AppDeps {
 
 /** Build and wire the full application without listening or seeding. */
 export async function createApp(): Promise<AppDeps> {
+  // Fail fast on insecure production configuration (A4: Stripe webhook secret).
+  assertStripeWebhookConfig(env.nodeEnv, env.stripeWebhookSecret);
+
   const app = Fastify({
     logger: false,
     bodyLimit: 2 * 1024 * 1024,
     requestIdHeader: "x-request-id",
     genReqId: () => crypto.randomUUID(),
+  });
+
+  // Preserve the exact Stripe payload bytes for HMAC verification while keeping
+  // ordinary JSON parsing for every route.
+  app.addContentTypeParser("application/json", { parseAs: "buffer" }, (request, body, done) => {
+    if (request.url === "/v1/webhooks/stripe") {
+      (request as typeof request & { rawBody?: Buffer }).rawBody = Buffer.from(body);
+    }
+    if (body.length === 0) {
+      done(null, undefined);
+      return;
+    }
+    try {
+      done(null, JSON.parse(body.toString("utf8")));
+    } catch (error) {
+      const parseError = error as SyntaxError & { statusCode?: number };
+      parseError.statusCode = 400;
+      done(parseError, undefined);
+    }
   });
 
   await app.register(cors, {
