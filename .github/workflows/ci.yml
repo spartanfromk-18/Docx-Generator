@@ -72,13 +72,16 @@ jobs:
         run: npm run test --workspace server
 
       # R2 gate: the DB-safety suite must actually execute (not skip) against CI Postgres.
-      - name: DB-safety suite runs with zero skipped (gate)
+      # TAP reporter is forced because node 22 defaults to TAP only when piped; the greps are
+      # pure ASCII ('# pass N') so they are locale-independent on any runner.
+      - name: DB-safety suite TAP log
         run: |
-          npm run test --workspace server -- test/db-safety.test.ts 2>&1 | tee db-safety-tap.log
-          grep -E '^ℹ (tests|pass|fail|skipped) ' db-safety-tap.log
-          echo "db-safety: $(grep -E '^ℹ (tests|pass|fail|skipped) ' db-safety-tap.log | tr '\n' ' ')" >> "$GITHUB_STEP_SUMMARY"
-          PASS=$(grep -oE '^ℹ pass [0-9]+' db-safety-tap.log | awk '{print $3}')
-          FAIL=$(grep -oE '^ℹ fail [0-9]+' db-safety-tap.log | awk '{print $3}')
-          SKIP=$(grep -oE '^ℹ skipped [0-9]+' db-safety-tap.log | awk '{print $3}')
-          echo "assertions: pass=$PASS (>=10) fail=$FAIL (==0) skipped=$SKIP (==0)"
-          test "$PASS" -ge 10 && test "$FAIL" -eq 0 && test "$SKIP" -eq 0
+          npm run test --workspace server -- --test-reporter=tap test/db-safety.test.ts 2>&1 | tee db-safety-tap.log
+          grep -E '^# (tests|pass|fail|skipped) ' db-safety-tap.log
+          echo "db-safety $(grep -E '^# (tests|pass|fail|skipped) ' db-safety-tap.log | tr '\n' ' ')" >> "$GITHUB_STEP_SUMMARY"
+      - name: Gate — at least 10 db-safety tests passed
+        run: test "$(grep -oE '^# pass [0-9]+' db-safety-tap.log | awk '{print $3}')" -ge 10
+      - name: Gate — zero db-safety failures
+        run: test "$(grep -oE '^# fail [0-9]+' db-safety-tap.log | awk '{print $3}')" -eq 0
+      - name: Gate — zero db-safety skipped
+        run: test "$(grep -oE '^# skipped [0-9]+' db-safety-tap.log | awk '{print $3}')" -eq 0
