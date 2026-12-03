@@ -70,3 +70,15 @@ jobs:
 
       - name: Run server tests (PostgreSQL + RLS)
         run: npm run test --workspace server
+
+      # R2 gate: the DB-safety suite must actually execute (not skip) against CI Postgres.
+      - name: DB-safety suite runs with zero skipped (gate)
+        run: |
+          npm run test --workspace server -- test/db-safety.test.ts 2>&1 | tee db-safety-tap.log
+          grep -E '^ℹ (tests|pass|fail|skipped) ' db-safety-tap.log
+          echo "db-safety: $(grep -E '^ℹ (tests|pass|fail|skipped) ' db-safety-tap.log | tr '\n' ' ')" >> "$GITHUB_STEP_SUMMARY"
+          PASS=$(grep -oE '^ℹ pass [0-9]+' db-safety-tap.log | awk '{print $3}')
+          FAIL=$(grep -oE '^ℹ fail [0-9]+' db-safety-tap.log | awk '{print $3}')
+          SKIP=$(grep -oE '^ℹ skipped [0-9]+' db-safety-tap.log | awk '{print $3}')
+          echo "assertions: pass=$PASS (>=10) fail=$FAIL (==0) skipped=$SKIP (==0)"
+          test "$PASS" -ge 10 && test "$FAIL" -eq 0 && test "$SKIP" -eq 0
