@@ -4,6 +4,7 @@ import { createHash } from "node:crypto";
 import { Pool, type PoolClient } from "pg";
 import { env } from "../src/env.ts";
 import { PostgresRepo } from "../src/db/postgres.ts";
+import { InsufficientCredits } from "../src/db/repo.ts";
 import { plannedStageRow } from "../src/routes/runHelpers.ts";
 import { nowIso, uuidv7 } from "../src/util.ts";
 import type {
@@ -46,9 +47,11 @@ describe("PostgreSQL database safety", { skip: requiresPostgres ? "requires USE_
   let repo: PostgresRepo;
   let orgA = "";
   let orgB = "";
+  let orgC = "";
   let userA = "";
   let userB = "";
   let userC = "";
+  let projectC = "";
   let projectB = "";
   let sourceB = "";
   let runB = "";
@@ -122,6 +125,23 @@ describe("PostgreSQL database safety", { skip: requiresPostgres ? "requires USE_
       deleted_at: null,
     });
     await admin.query("INSERT INTO memberships (org_id, user_id, role) VALUES ($1, $2, 'editor')", [orgA, userC]);
+
+    // Org C with exactly 10 credits, for the concurrent-reservation test.
+    orgC = (await repo.createOrgWithOwner({ id: uuidv7(), name: "Tenant C", slug: `tenant-c-${suffix}`, plan: "free", data_region: "us", is_personal: false }, userC)).id;
+    await repo.grantCredits(orgC, 10, `concurrency:${suffix}`, { reason: "credit_pack" });
+    projectC = uuidv7();
+    await repo.insertProject({
+      id: projectC,
+      org_id: orgC,
+      created_by: userC,
+      name: "Tenant C concurrency project",
+      description: null,
+      idea_text: null,
+      language: "en",
+      created_at: now,
+      updated_at: now,
+      deleted_at: null,
+    } satisfies ProjectRow);
 
     const freeResults = await Promise.all([
       repo.grantCredits(orgB, 3, `free:${userB}`, { reason: "signup_grant", user_id: userB }),
@@ -602,5 +622,65 @@ describe("PostgreSQL database safety", { skip: requiresPostgres ? "requires USE_
     };
     assert.equal(await repo.insertWebhookEvent(row), true, "app_system must still insert webhook events");
     assert.equal(await repo.insertWebhookEvent({ ...row, id: uuidv7() }), false, "duplicate provider event id must be rejected");
+  });
+
+  it("50 concurrent run reservations never take balance below 0 or reserved above balance", async () => {
+    const cost = 1;
+    const attempts = 50;
+    const now = nowIso();
+    const runs: RunRow[] = Array.from({ length: attempts }, () => ({
+      id: uuidv7(),
+      org_id: orgC,
+      project_id: projectC,
+      source_id: null,
+      created_by: userC,
+      mode: "idea",
+      status: "queued",
+      input: { idea: "concurrency probe" },
+      language: "en",
+      doc_types: ["PRD"],
+      glossary: { canonical: {}, entities: [] },
+      credit_cost: cost,
+      credits_reserved: 0,
+      credits_settled: 0,
+      max_input_tokens: 1000,
+      max_output_tokens: 1000,
+      max_repair_attempts: 0,
+      tokens_in: 0,
+      tokens_out: 0,
+      llm_calls: 0,
+      injection_suspected: false,
+      cancel_requested_at: null,
+      error_code: null,
+      started_at: null,
+      finished_at: null,
+      created_at: now,
+      updated_at: now,
+      consistency: null,
+    }));
+    const results = await Promise.allSettled(
+      runs.map((run) => repo.createRunWithReservation(run, [plannedStageRow(orgC, run.id, "INTAKE_VALIDATE")], cost)),
+    );
+    const succeeded = results.filter((r): r is PromiseFulfilledResult<RunRow> => r.status === "fulfilled");
+    const rejected = results.filter((r): r is PromiseRejectedResult => r.status === "rejected");
+    assert.equal(succeeded.length, 10, "exactly the 10 available credits can be reserved");
+    assert.equal(rejected.length, attempts - 10);
+    for (const r of rejected) {
+      assert.ok(r.reason instanceof InsufficientCredits, `rejection must be InsufficientCredits, got ${r.reason}`);
+    }
+    const account = await repo.getCreditAccount(orgC);
+    const balance = Number(account.balance);
+    const reserved = Number(account.reserved);
+    assert.ok(balance >= 0, "balance must never go below 0");
+    assert.ok(reserved <= balance, "reserved must never exceed balance");
+    assert.equal(balance, 10);
+    assert.equal(reserved, 10, "reserved must equal the number of successful reservations");
+    const ledger = await repo.listLedger(orgC, 200);
+    assert.equal(ledger.filter((row) => row.entry_type === "reserve").length, 10, "exactly one reserve ledger entry per successful reservation");
+    for (const run of runs) {
+      const stored = await repo.getRun(orgC, run.id);
+      if (succeeded.some((s) => s.value.id === run.id)) assert.ok(stored, "successful reservation must persist the run");
+      else assert.equal(stored, null, "rejected reservation must not persist a run");
+    }
   });
 });
