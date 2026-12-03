@@ -48,6 +48,7 @@ describe("PostgreSQL database safety", { skip: requiresPostgres ? "requires USE_
   let orgB = "";
   let userA = "";
   let userB = "";
+  let userC = "";
   let projectB = "";
   let sourceB = "";
   let runB = "";
@@ -105,6 +106,22 @@ describe("PostgreSQL database safety", { skip: requiresPostgres ? "requires USE_
     });
     orgA = (await repo.createOrgWithOwner({ id: uuidv7(), name: "Tenant A", slug: `tenant-a-${suffix}`, plan: "free", data_region: "us", is_personal: false }, userA)).id;
     orgB = (await repo.createOrgWithOwner({ id: uuidv7(), name: "Tenant B", slug: `tenant-b-${suffix}`, plan: "free", data_region: "us", is_personal: false }, userB)).id;
+    // A second member of org A, to prove org-A context exposes exactly org-A members.
+    userC = uuidv7();
+    await repo.insertUser({
+      id: userC,
+      email: `db-c-${suffix}@example.test`,
+      email_verified_at: now,
+      display_name: "Tenant A second member",
+      idp_subject: `test:c:${suffix}`,
+      locale: "en",
+      risk_score: 0,
+      free_credits_granted_at: null,
+      created_at: now,
+      updated_at: now,
+      deleted_at: null,
+    });
+    await admin.query("INSERT INTO memberships (org_id, user_id, role) VALUES ($1, $2, 'editor')", [orgA, userC]);
 
     const freeResults = await Promise.all([
       repo.grantCredits(orgB, 3, `free:${userB}`, { reason: "signup_grant", user_id: userB }),
@@ -491,5 +508,99 @@ describe("PostgreSQL database safety", { skip: requiresPostgres ? "requires USE_
     } finally {
       client.release();
     }
+  });
+
+  it("app_api sees zero users without tenant context and only current-org members with one", async () => {
+    const client = await apiPool.connect();
+    try {
+      await client.query("RESET app.org_id");
+      const none = await client.query("SELECT count(*)::int AS n FROM users");
+      assert.equal(none.rows[0].n, 0, "users must return zero rows without app.org_id");
+
+      await client.query("BEGIN");
+      await client.query("SELECT set_config('app.org_id', $1, true)", [orgA]);
+      const inA = await client.query("SELECT id FROM users ORDER BY id");
+      const idsA = inA.rows.map((r) => r.id);
+      assert.ok(idsA.includes(userA), "own row must be visible in own org");
+      assert.ok(idsA.includes(userC), "org member must be visible in own org");
+      assert.ok(!idsA.includes(userB), "org B member must not be visible in org A context");
+      await client.query("ROLLBACK");
+
+      await client.query("BEGIN");
+      await client.query("SELECT set_config('app.org_id', $1, true)", [orgB]);
+      const inB = await client.query("SELECT id FROM users");
+      assert.deepEqual(inB.rows.map((r) => r.id), [userB], "org B context must see only org B members");
+      await client.query("ROLLBACK");
+    } finally {
+      client.release();
+    }
+    // Repo-level regression guard: listMembers still resolves users through app_api RLS.
+    const members = await repo.listMembers(orgB);
+    assert.deepEqual(members.map((m) => m.user.id), [userB]);
+  });
+
+  it("app_api cannot UPDATE or DELETE users, not even another org's row", async () => {
+    const before = await admin.query("SELECT id, display_name FROM users ORDER BY id");
+    const client = await apiPool.connect();
+    try {
+      // One transaction per statement: a rejected command aborts its transaction (25P02).
+      for (const [sql, params, message] of [
+        ["UPDATE users SET display_name = $1 WHERE id = $2", ["pwned", userB], "UPDATE users must be denied for app_api"],
+        ["DELETE FROM users WHERE id = $1", [userB], "DELETE users must be denied for app_api"],
+      ] as const) {
+        await client.query("BEGIN");
+        await client.query("SELECT set_config('app.org_id', $1, true)", [orgA]);
+        await assert.rejects(
+          client.query(sql, [...params]),
+          (error: { code?: string }) => error.code === "42501",
+          message,
+        );
+        await client.query("ROLLBACK");
+      }
+      await assert.rejects(
+        client.query("UPDATE users SET display_name = $1 WHERE id = $2", ["pwned", userA]),
+        (error: { code?: string }) => error.code === "42501",
+        "UPDATE users must be denied even without tenant context",
+      );
+    } finally {
+      client.release();
+    }
+    const after = await admin.query("SELECT id, display_name FROM users ORDER BY id");
+    assert.deepEqual(after.rows, before.rows, "no user row may change");
+  });
+
+  it("app_api has no access at all to webhook_events; app_system ingestion still works", async () => {
+    const client = await apiPool.connect();
+    try {
+      const statements = [
+        "SELECT count(*) FROM webhook_events",
+        "INSERT INTO webhook_events (provider, provider_event_id, event_type, payload) VALUES ('stripe', 'evt_safety_x', 'test', '{}')",
+        "UPDATE webhook_events SET status = 'processed'",
+        "DELETE FROM webhook_events",
+      ];
+      for (const sql of statements) {
+        // One transaction per statement: a rejected command aborts its transaction (25P02).
+        await client.query("BEGIN");
+        await client.query("SELECT set_config('app.org_id', $1, true)", [orgB]);
+        await assert.rejects(client.query(sql), (error: { code?: string }) => error.code === "42501", `app_api must be denied: ${sql}`);
+        await client.query("ROLLBACK");
+      }
+    } finally {
+      client.release();
+    }
+    const row: Parameters<PostgresRepo["insertWebhookEvent"]>[0] = {
+      id: uuidv7(),
+      provider: "stripe",
+      provider_event_id: `evt_safety_${uuidv7()}`,
+      event_type: "test.ping",
+      payload: {},
+      status: "received",
+      attempts: 0,
+      error: null,
+      received_at: nowIso(),
+      processed_at: null,
+    };
+    assert.equal(await repo.insertWebhookEvent(row), true, "app_system must still insert webhook events");
+    assert.equal(await repo.insertWebhookEvent({ ...row, id: uuidv7() }), false, "duplicate provider event id must be rejected");
   });
 });

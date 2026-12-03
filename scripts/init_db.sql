@@ -596,15 +596,25 @@ ALTER TABLE templates FORCE ROW LEVEL SECURITY;
 CREATE POLICY templates_read  ON templates FOR SELECT USING (org_id IS NULL OR org_id = current_org());
 CREATE POLICY templates_write ON templates FOR ALL    USING (org_id = current_org()) WITH CHECK (org_id = current_org());
 
--- users and webhook_events are not tenant-scoped; they are reachable only through the app_system role and
--- through SECURITY DEFINER lookups (login, webhook ingestion).
+-- users has no org_id column, so visibility is derived: app_api may SELECT only rows of users who are
+-- members of the current org (which always includes the caller). All user mutations (signup, free-credit
+-- stamp, profile updates) run through the app_system role (BYPASSRLS) — see the grants in section 13.
+ALTER TABLE users ENABLE ROW LEVEL SECURITY;
+ALTER TABLE users FORCE ROW LEVEL SECURITY;
+CREATE POLICY users_visibility ON users FOR SELECT USING (
+  EXISTS (SELECT 1 FROM memberships m WHERE m.user_id = users.id AND m.org_id = current_org())
+);
+
+-- webhook_events has no tenant column and no application-level access at all: app_system only (grants below).
 
 -- ===== 13. Grants (least privilege)
 GRANT USAGE ON SCHEMA public TO app_api, app_worker, app_system;
 GRANT SELECT, INSERT, UPDATE, DELETE ON ALL TABLES IN SCHEMA public TO app_api, app_worker, app_system;
 REVOKE UPDATE, DELETE ON audit_logs, usage_ledger FROM app_api, app_worker, app_system;
 REVOKE DELETE ON document_versions FROM app_api, app_worker;
-REVOKE ALL ON webhook_events, users FROM app_worker;
+REVOKE ALL ON webhook_events FROM app_api, app_worker;
+REVOKE ALL ON users FROM app_worker;
+REVOKE INSERT, UPDATE, DELETE ON users FROM app_api;   -- app_api keeps SELECT only, RLS-filtered (section 12)
 GRANT EXECUTE ON ALL FUNCTIONS IN SCHEMA public TO app_api, app_worker, app_system;
 -- Partitions are never queried directly; privileges are granted on parents only. Revoke them on children:
 DO $$ DECLARE r record; BEGIN
