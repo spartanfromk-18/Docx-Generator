@@ -59,6 +59,8 @@ CREATE TABLE organizations (
   plan        text NOT NULL DEFAULT 'free' CHECK (plan IN ('free','pro','team','enterprise')),
   data_region text NOT NULL DEFAULT 'us' CHECK (data_region IN ('us','eu','in')),
   is_personal boolean NOT NULL DEFAULT true,
+  runs_frozen boolean NOT NULL DEFAULT false,     -- dispute freeze: no new runs for this org
+  runs_frozen_reason text,
   created_at  timestamptz NOT NULL DEFAULT now(),
   updated_at  timestamptz NOT NULL DEFAULT now(),
   deleted_at  timestamptz
@@ -413,8 +415,8 @@ CREATE TABLE usage_ledger (
 CREATE TABLE subscriptions (
   id                     uuid PRIMARY KEY DEFAULT uuid_v7(),
   org_id                 uuid NOT NULL UNIQUE REFERENCES organizations(id) ON DELETE RESTRICT,
-  stripe_customer_id     text NOT NULL UNIQUE,
-  stripe_subscription_id text UNIQUE,
+  provider_customer_id   text NOT NULL UNIQUE,      -- opaque customer id from the payment provider
+  provider_subscription_id text UNIQUE,
   plan                   text NOT NULL CHECK (plan IN ('free','pro','team','enterprise')),
   status                 text NOT NULL CHECK (status IN ('active','trialing','past_due','canceled','incomplete')),
   current_period_end     timestamptz,
@@ -426,7 +428,7 @@ CREATE TABLE subscriptions (
 
 CREATE TABLE webhook_events (
   id                uuid PRIMARY KEY DEFAULT uuid_v7(),
-  provider          text NOT NULL CHECK (provider IN ('stripe','idp')),
+  provider          text NOT NULL,                  -- payment provider name ('mock'/'test' in dev, real provider later)
   provider_event_id text NOT NULL,
   event_type        text NOT NULL,
   payload           jsonb NOT NULL,
@@ -545,7 +547,7 @@ CREATE INDEX ix_audit_resource ON audit_logs (org_id, resource_type, resource_id
 CREATE INDEX ix_audit_brin ON audit_logs USING brin (created_at);
 -- Q21 Failed job triage
 CREATE INDEX ix_failed_jobs_open ON failed_jobs (queue, first_failed_at) WHERE resolved_at IS NULL;
--- Q22 Subscription lookups from Stripe ids are served by UNIQUE indexes on stripe_customer_id and stripe_subscription_id
+-- Q22 Subscription lookups from provider ids are served by UNIQUE indexes on provider_customer_id and provider_subscription_id
 
 -- ===== 10. Partitions
 SELECT create_hash_partitions('generation_runs',  16);

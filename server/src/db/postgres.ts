@@ -232,6 +232,13 @@ export class PostgresRepo implements Repo {
   async updateOrgPlan(orgId: string, plan: Plan): Promise<void> {
     await this.exec(null, "UPDATE organizations SET plan = $2 WHERE id = $1", [orgId, plan]);
   }
+  async setOrgRunsFrozen(orgId: string, frozen: boolean, reason: string | null): Promise<void> {
+    await this.exec(null, "UPDATE organizations SET runs_frozen = $2, runs_frozen_reason = $3 WHERE id = $1", [orgId, frozen, reason]);
+  }
+  async countUsers(): Promise<number> {
+    const r = await this.one<{ n: number }>(null, "SELECT count(*)::int AS n FROM users WHERE deleted_at IS NULL");
+    return Number(r?.n ?? 0);
+  }
 
   // ===== api keys =====
   async insertApiKey(k: ApiKeyRow): Promise<ApiKeyRow> {
@@ -957,6 +964,31 @@ export class PostgresRepo implements Repo {
       return true;
     });
   }
+  async debitCredits(orgId: string, amount: number, ledgerKey: string, meta: Record<string, unknown>): Promise<number> {
+    return this.tx(null, async (q) => {
+      // Serialize per key so a replayed refund cannot debit twice.
+      await q("SELECT pg_advisory_xact_lock(hashtext($1), hashtext($2))", [orgId, ledgerKey]);
+      const dup = await q("SELECT 1 FROM usage_ledger WHERE org_id = $1 AND ledger_key = $2 LIMIT 1", [orgId, ledgerKey]);
+      if (dup.rowCount && dup.rowCount > 0) return 0;
+      const acc = await q("SELECT balance, reserved FROM credit_accounts WHERE org_id = $1 FOR UPDATE", [orgId]);
+      const row = acc.rows[0] as { balance: string; reserved: string } | undefined;
+      if (!row) return 0;
+      // Refund policy: debit only unspent, unreserved credits — never below reserved, never below 0.
+      const available = Math.max(0, r2(Number(row.balance) - Number(row.reserved)));
+      const debit = Math.min(r2(amount), available);
+      const upd = await q(
+        "UPDATE credit_accounts SET balance = balance - $2, updated_at = now() WHERE org_id = $1 RETURNING balance, reserved",
+        [orgId, debit],
+      );
+      const after = upd.rows[0] as { balance: string; reserved: string } | undefined;
+      await q(
+        `INSERT INTO usage_ledger (org_id, entry_type, amount, ledger_key, balance_after, reserved_after, metadata)
+         VALUES ($1,$2,$3,$4,$5,$6,$7)`,
+        [orgId, (meta.entry_type as string) ?? "refund", debit, ledgerKey, Number(after?.balance ?? 0), Number(after?.reserved ?? 0), JSON.stringify(meta)],
+      );
+      return debit;
+    });
+  }
   async listLedger(orgId: string, limit: number): Promise<LedgerRow[]> {
     const rows = await this.many<Record<string, unknown>>(
       orgId,
@@ -970,14 +1002,14 @@ export class PostgresRepo implements Repo {
   async upsertSubscription(s: SubscriptionRow): Promise<SubscriptionRow> {
     const r = await this.one<Record<string, unknown>>(
       null,
-      `INSERT INTO subscriptions (id, org_id, stripe_customer_id, stripe_subscription_id, plan, status, current_period_end, last_event_at)
+      `INSERT INTO subscriptions (id, org_id, provider_customer_id, provider_subscription_id, plan, status, current_period_end, last_event_at)
        VALUES ($1,$2,$3,$4,$5,$6,$7,$8)
        ON CONFLICT (org_id) DO UPDATE SET
-         stripe_customer_id = EXCLUDED.stripe_customer_id, stripe_subscription_id = COALESCE(EXCLUDED.stripe_subscription_id, subscriptions.stripe_subscription_id),
+         provider_customer_id = EXCLUDED.provider_customer_id, provider_subscription_id = COALESCE(EXCLUDED.provider_subscription_id, subscriptions.provider_subscription_id),
          plan = EXCLUDED.plan, status = EXCLUDED.status, current_period_end = COALESCE(EXCLUDED.current_period_end, subscriptions.current_period_end),
          last_event_at = EXCLUDED.last_event_at, updated_at = now()
        RETURNING *`,
-      [s.id, s.org_id, s.stripe_customer_id, s.stripe_subscription_id, s.plan, s.status, s.current_period_end, s.last_event_at],
+      [s.id, s.org_id, s.provider_customer_id, s.provider_subscription_id, s.plan, s.status, s.current_period_end, s.last_event_at],
     );
     return rowOf(r as QueryResultRow) as unknown as SubscriptionRow;
   }

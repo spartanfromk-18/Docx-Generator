@@ -26,6 +26,11 @@ export function registerAuthRoutes(app: FastifyInstance, deps: RouteDeps): void 
 
     let user = await repo.findUserByEmail(body.email);
     if (!user) {
+      // Free-beta cost protection: MAX_USERS stops new sign-ups once reached (existing users still log in).
+      const maxUsers = Number(process.env.MAX_USERS ?? "0");
+      if (Number.isFinite(maxUsers) && maxUsers > 0 && (await repo.countUsers()) >= maxUsers) {
+        throw forbidden("SIGNUPS_CLOSED", "Sign-ups are temporarily closed (user limit reached).");
+      }
       user = await repo.insertUser({
         id: uuidv7(),
         email: body.email,

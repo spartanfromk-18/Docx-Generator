@@ -7,7 +7,7 @@ import { CreditMeter } from "../components/CreditMeter.jsx";
 import { SkeletonCard } from "../components/Skeleton.jsx";
 import { useToast } from "../components/Toast.jsx";
 
-/** Billing: credit meter, ledger history, plan upgrades, mock checkout. */
+/** Billing: credit meter, ledger history, plan upgrades + credit packs (hidden while billing is off). */
 export function Billing() {
   const { refreshCredits } = useAuth();
   const qc = useQueryClient();
@@ -18,7 +18,11 @@ export function Billing() {
   const checkout = useMutation({
     mutationFn: (payload) => api.post("/v1/billing/checkout", payload),
     onSuccess: (res) => {
-      toast.success(`Payment complete — +${res.credits_added} credits${res.new_plan ? ` · now on ${res.new_plan}` : ""}`);
+      // Hosted checkout: redirect to the provider. Credits are granted only by the verified webhook.
+      if (res.url) {
+        window.location.href = res.url;
+        return;
+      }
       qc.invalidateQueries({ queryKey: ["billing"] });
       refreshCredits();
     },
@@ -38,11 +42,17 @@ export function Billing() {
   const data = billing.data;
   const plans = data?.plans ?? [];
   const ledger = data?.ledger ?? [];
+  const billingEnabled = data?.billing_enabled ?? false;
 
   return (
     <div className="page">
       <h1>Billing & credits</h1>
-      <p className="muted">Credits are reserved when runs start and settled per completed stage. This demo uses a mock Stripe — no real charges.</p>
+      <p className="muted">Credits are reserved when runs start and settled per completed stage. Your free sign-up credits work as usual.</p>
+      {!billingEnabled ? (
+        <p className="muted" style={{ fontSize: 14 }}>
+          <Badge tone="warning">Billing coming soon</Badge> Purchases are not enabled on this deployment yet.
+        </p>
+      ) : null}
 
       <div className="col gap-16" style={{ marginTop: "var(--space-5)" }}>
         <div className="card" style={{ maxWidth: 420 }}>
@@ -55,6 +65,8 @@ export function Billing() {
           ) : null}
         </div>
 
+        {billingEnabled ? (
+        <>
         <section>
           <h2 style={{ fontSize: 18 }}>Upgrade plan</h2>
           <div className="plans-grid">
@@ -101,6 +113,8 @@ export function Billing() {
             ))}
           </div>
         </section>
+        </>
+        ) : null}
 
         <section>
           <h2 style={{ fontSize: 18 }}>Ledger history</h2>

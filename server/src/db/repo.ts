@@ -62,13 +62,15 @@ export interface Repo {
   findUserById(id: string): Promise<UserRow | null>;
   insertUser(u: Omit<UserRow, "created_at" | "updated_at"> & { created_at?: string; updated_at?: string }): Promise<UserRow>;
   markFreeCreditsGranted(userId: string): Promise<void>;
-  createOrgWithOwner(org: Omit<OrgRow, "created_at" | "updated_at" | "deleted_at">, userId: string, role?: MembershipRow["role"]): Promise<OrgRow>;
+  createOrgWithOwner(org: Omit<OrgRow, "created_at" | "updated_at" | "deleted_at" | "runs_frozen" | "runs_frozen_reason">, userId: string, role?: MembershipRow["role"]): Promise<OrgRow>;
   findOrgById(orgId: string): Promise<OrgRow | null>;
   findOrgBySlug(slug: string): Promise<OrgRow | null>;
   listOrgsForUser(userId: string): Promise<{ org: OrgRow; role: MembershipRow["role"] }[]>;
   findMembership(orgId: string, userId: string): Promise<MembershipRow | null>;
   listMembers(orgId: string): Promise<{ membership: MembershipRow; user: Pick<UserRow, "id" | "email" | "display_name"> }[]>;
   updateOrgPlan(orgId: string, plan: OrgRow["plan"]): Promise<void>;
+  setOrgRunsFrozen(orgId: string, frozen: boolean, reason: string | null): Promise<void>;
+  countUsers(): Promise<number>;
 
   // ===== api keys =====
   insertApiKey(k: ApiKeyRow): Promise<ApiKeyRow>;
@@ -199,6 +201,11 @@ export interface Repo {
   reserveCredits(orgId: string, amount: number): Promise<{ balance: number; reserved: number }>; // throws InsufficientCredits
   releaseCredits(orgId: string, runId: string | null, amount: number, ledgerKey: string, stage?: string): Promise<void>;
   grantCredits(orgId: string, amount: number, ledgerKey: string, meta: Record<string, unknown>): Promise<boolean>; // exactly-once by ledger_key
+  /**
+   * Refund debit: subtract at most (balance - reserved) — never below reserved, never below 0.
+   * Exactly-once by ledger_key (returns 0 on duplicate). Returns the amount actually debited.
+   */
+  debitCredits(orgId: string, amount: number, ledgerKey: string, meta: Record<string, unknown>): Promise<number>;
   listLedger(orgId: string, limit: number): Promise<LedgerRow[]>;
 
   // ===== subscriptions & webhooks =====

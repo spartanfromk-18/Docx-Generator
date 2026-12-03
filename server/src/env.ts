@@ -8,6 +8,10 @@ function int(name: string, fallback: number): number {
   const v = Number(process.env[name]);
   return Number.isFinite(v) ? v : fallback;
 }
+function num(name: string, fallback: number): number {
+  const v = Number(process.env[name]);
+  return Number.isFinite(v) ? v : fallback;
+}
 function bool(name: string, fallback: boolean): boolean {
   const v = process.env[name];
   if (v === undefined || v === "") return fallback;
@@ -47,12 +51,26 @@ export const env = {
   openaiApiKey: str("OPENAI_API_KEY", ""),
   openaiModel: str("OPENAI_MODEL", "gpt-4o"),
 
+  // --- LLM: NVIDIA NIM provider (OpenAI-compatible POST /chat/completions) ---
+  nimApiKey: str("NIM_API_KEY", ""),
+  nimBaseUrl: str("NIM_BASE_URL", "https://integrate.api.nvidia.com/v1").replace(/\/+$/, ""),
+  nimModel: str("NIM_MODEL", "mistralai/mistral-large-4-1t-a52b"),
+  nimModelFallback: str("NIM_MODEL_FALLBACK", ""),
+  nimTemperature: num("NIM_TEMPERATURE", 0.3),
+  nimMaxOutputTokens: int("NIM_MAX_OUTPUT_TOKENS", 8192),
+  nimReasoningEffort: str("NIM_REASONING_EFFORT", "none").toLowerCase(),
+  nimReviewReasoningEffort: str("NIM_REVIEW_REASONING_EFFORT", "none").toLowerCase(),
+  nimRequestsPerMinute: int("NIM_REQUESTS_PER_MINUTE", 30),
+  nimTimeoutMs: int("NIM_TIMEOUT_MS", 120_000),
+  /** Production refuses the "nim" provider unless this is 1. */
+  llmAllowNimFreeTier: bool("LLM_ALLOW_NIM_FREE_TIER", false),
+
   // --- pipeline demo controls ---
   mockSpeed: int("SPECFORGE_MOCK_SPEED", 1),
   faults: str("SPECFORGE_FAULTS", ""), // e.g. "provider_outage"
 
-  // --- billing ---
-  stripeWebhookSecret: str("STRIPE_WEBHOOK_SECRET", ""),
+  // --- billing (provider-neutral; resolved at createApp time from process.env in services/payments.ts) ---
+  // BILLING_ENABLED (default false), PAYMENT_PROVIDER (mock|test), PAYMENT_WEBHOOK_SECRET, MAX_USERS (0 = unlimited)
 
   // --- exports ---
   dataDir: str("SPECFORGE_DATA_DIR", new URL("../.data/", import.meta.url).pathname.replace(/^\/([A-Za-z]:)/, "$1")),

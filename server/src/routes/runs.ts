@@ -3,7 +3,7 @@ import type { FastifyInstance, FastifyReply, FastifyRequest } from "fastify";
 import { createRunSchema } from "../schemas.js";
 import type { RouteDeps } from "./deps.js";
 import { parseBody, requireAuth, requireRole } from "./helpers.js";
-import { notFound, unprocessable, tooManyRequests, badRequest } from "../errors.js";
+import { notFound, unprocessable, tooManyRequests, badRequest, conflict } from "../errors.js";
 import { CONCURRENT_RUN_LIMITS, plannedStages, runCost, STAGE_COSTS } from "../services/credits.js";
 import { writeAudit, auditEntry, emitEvents, outboxEvent } from "../services/audit.js";
 import { plannedStageRow } from "./runHelpers.js";
@@ -21,6 +21,14 @@ export function registerRunRoutes(app: FastifyInstance, deps: RouteDeps): void {
     const project = await repo.getProject(auth.orgId, id);
     if (!project) throw notFound("Project not found.");
     const body = parseBody(createRunSchema, request.body);
+
+    // Dispute freeze: no new runs for a flagged org (set by the verified dispute.created webhook).
+    const org = await repo.findOrgById(auth.orgId);
+    if (org?.runs_frozen) {
+      throw conflict("RUNS_FROZEN", "New runs are frozen for this organization (payment dispute).", {
+        reason: org.runs_frozen_reason,
+      });
+    }
 
     if (body.mode === "idea" && !body.idea && !project.idea_text) {
       throw unprocessable("IDEA_REQUIRED", "Provide an idea (body.idea) for Idea Mode runs.");

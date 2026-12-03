@@ -6,6 +6,7 @@ import type { RateLimiter, makeRateLimitHooks } from "../middleware/rateLimit.js
 import type { makeGuards } from "../auth/guards.js";
 import type { LLMGateway } from "../llm/gateway.js";
 import type { Repo } from "../db/repo.js";
+import type { BillingConfig } from "../services/payments.js";
 import type { AuthContext } from "../types.js";
 
 declare module "fastify" {
@@ -23,6 +24,7 @@ export interface RouteDeps {
   engine: Engine;
   runner: PipelineRunner;
   gateway: LLMGateway;
+  billing: BillingConfig;
 }
 
 export interface HealthDeps {

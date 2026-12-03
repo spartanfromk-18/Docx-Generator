@@ -366,8 +366,8 @@ describe("PostgreSQL database safety", { skip: requiresPostgres ? "requires USE_
     await repo.upsertSubscription({
       id: uuidv7(),
       org_id: orgB,
-      stripe_customer_id: `cus_test_${suffix}`,
-      stripe_subscription_id: `sub_test_${suffix}`,
+      provider_customer_id: `cus_test_${suffix}`,
+      provider_subscription_id: `sub_test_${suffix}`,
       plan: "pro",
       status: "active",
       current_period_end: null,
@@ -594,7 +594,7 @@ describe("PostgreSQL database safety", { skip: requiresPostgres ? "requires USE_
     try {
       const statements = [
         "SELECT count(*) FROM webhook_events",
-        "INSERT INTO webhook_events (provider, provider_event_id, event_type, payload) VALUES ('stripe', 'evt_safety_x', 'test', '{}')",
+        "INSERT INTO webhook_events (provider, provider_event_id, event_type, payload) VALUES ('test', 'evt_safety_x', 'test', '{}')",
         "UPDATE webhook_events SET status = 'processed'",
         "DELETE FROM webhook_events",
       ];
@@ -610,7 +610,7 @@ describe("PostgreSQL database safety", { skip: requiresPostgres ? "requires USE_
     }
     const row: Parameters<PostgresRepo["insertWebhookEvent"]>[0] = {
       id: uuidv7(),
-      provider: "stripe",
+      provider: "test",
       provider_event_id: `evt_safety_${uuidv7()}`,
       event_type: "test.ping",
       payload: {},

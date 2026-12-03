@@ -41,11 +41,14 @@ Copy `.env.example` → `.env`. Highlights:
 | Variable | Default | Purpose |
 | --- | --- | --- |
 | `USE_MEMORY_DB` | `true` | `false` = PostgreSQL via `DATABASE_URL` |
-| `LLM_PROVIDER_ORDER` | `mock,anthropic,openai` | Gateway failover chain; `mock` works offline |
+| `LLM_PROVIDER_ORDER` | `mock,anthropic,openai,nim` | Gateway failover chain; `mock` works offline |
 | `ANTHROPIC_API_KEY` / `OPENAI_API_KEY` | empty | Real providers used when keys are set and listed |
+| `NVIDIA_API_KEY` / `NIM_MODEL` | empty | NVIDIA NIM via `https://integrate.api.nvidia.com/v1` (staging only unless `LLM_ALLOW_NIM_FREE_TIER=1`) |
 | `SPECFORGE_MOCK_SPEED` | `1` | Streaming pace multiplier (0 = instant) |
 | `SPECFORGE_FAULTS` | empty | `provider_outage` demos the `paused_provider` circuit-breaker state |
-| `STRIPE_WEBHOOK_SECRET` | empty (dev) | Required when `NODE_ENV=production` — the server refuses to boot without it so Stripe webhooks are always signature-verified |
+| `BILLING_ENABLED` | `false` | Payments are deferred. While `false`: no payment secrets required, purchase UI hidden ("billing coming soon"), 3 free credits work. When `true` the server refuses to boot without `PAYMENT_PROVIDER` + `PAYMENT_WEBHOOK_SECRET` |
+| `PAYMENT_PROVIDER` / `PAYMENT_WEBHOOK_SECRET` | empty | Provider adapter name + webhook HMAC secret. Only `mock`/`test` exist today (refused in production); credits are granted only from verified webhooks |
+| `MAX_USERS` | `0` (unlimited) | Stops new sign-ups once this many users exist (free-beta cap); existing users still log in |
 
 ## Architecture
 
@@ -105,7 +108,8 @@ Base URL `http://localhost:8787/v1`. Mutating requests require an `Idempotency-K
 | `POST /documents/:id/sections/:sid/regenerate` | Regenerate one section (0.25 credits) |
 | `POST /runs/:id/bundle`, `POST /documents/:id/exports`, `GET /exports/:id` | ZIP bundle + DOCX/MD exports (download URL returned as `download`) |
 | `POST /documents/:id/share-links`, `GET /s/:token` | Share links (256-bit token, hash-stored, optional password) |
-| `GET /billing/credits`, `POST /billing/checkout`, `POST /webhooks/stripe` | Ledger, mock checkout, idempotent webhook |
+| `GET /billing/credits`, `POST /billing/checkout`, `POST /billing/grant` | Ledger + plans/packs, hosted-checkout redirect (grants nothing), admin-only audited credit grant (`adjust`) |
+| `POST /webhooks/:provider` | Verified payment webhook — the ONLY source of purchased credits; idempotent on the provider event id |
 
 ## Repository layout
 
@@ -138,11 +142,11 @@ git push -u origin main
 | DOCX / MD / ZIP export | REAL, TESTED | `server/test/exports.test.ts`: DOCX is a valid OOXML zip with `word/document.xml`, ZIP bundle contains PRD/SCHEMA md+docx + `schema.sql` |
 | Crawler SSRF guard | REAL, TESTED | `crawler.test.ts` + `crawl-security.test.ts`: private IPv4/IPv6, `169.254.169.254`, DNS rebinding (every resolved address checked), redirect-to-internal, robots.txt, prompt-injection scan |
 | Crawler on a live public URL | NOT YET TESTED | Guard is unit-tested with injected DNS/fetch; no real crawl performed in tests |
-| LLM (Anthropic / OpenAI / mock) | MOCK BY DEFAULT | `mock` provider is deterministic and offline; real adapters exist behind `ANTHROPIC_API_KEY`/`OPENAI_API_KEY` |
+| LLM (Anthropic / OpenAI / NVIDIA NIM / mock) | MOCK BY DEFAULT | `mock` provider is deterministic and offline; real adapters exist behind `ANTHROPIC_API_KEY`/`OPENAI_API_KEY`/`NVIDIA_API_KEY` (`NIM_MODEL` pinned, startup `/v1/models` check, 429 backoff) |
 | Database (PostgreSQL 16 + pgvector + RLS) | REAL, TESTED | CI runs the full suite with `USE_MEMORY_DB=false` against a `pgvector/pgvector:pg16` service after loading `scripts/init_db.sql` (`.github/workflows/ci.yml`); also verified locally on PostgreSQL 16.14 + pgvector 0.8.7: 56/56 tests pass, RLS/FORCE RLS + append-only ledger + role grants verified |
-| Stripe webhooks | REAL, TESTED | `server/test/stripe.test.ts`: valid/invalid/tampered/missing signatures and duplicate event ids; server refuses to boot in production without `STRIPE_WEBHOOK_SECRET`. Checkout itself is mock in dev — no real charges |
+| Billing (provider-neutral, OFF by default) | NOT ENABLED, TESTED | `BILLING_ENABLED=false` by default: purchase UI hidden, no payment secrets required, 3 free credits work. `server/test/billing.test.ts`: boot guard, valid/invalid/tampered/missing/expired signatures, duplicate replay, out-of-order events, amount-mismatch, refund (debit unspent, never below reserved), dispute (freeze runs + flag org), redirect-alone-grants-nothing, admin grant, `MAX_USERS` cap. Only `mock`/`test` adapters exist; a real provider is added when payments go live |
 | UI flow tests | NOT YET TESTED | 56 server tests pass (API smoke incl.); no browser test runner yet |
-| Email / magic-link login | NOT BUILT | Dev login (`POST /v1/auth/dev-login`) is the auth entry point |
+| Email / magic-link login | NOT PLANNED | Replaced by GitHub + Google OAuth (change order 2026-12-03): authorization-code flow, state + PKCE, verified email required, accounts linked by verified email. Dev login (`POST /v1/auth/dev-login`) remains the non-production entry point and is disabled in production |
 
 ## Spec compliance map
 

@@ -120,13 +120,17 @@ describe("SpecForge API smoke", () => {
     assertStrict.ok(list.items.some((x: any) => x.id === projectId));
   });
 
-  it("top up credits (mock checkout) then create an Idea Mode run", async () => {
-    const topup = await json("/billing/checkout", {
+  it("top up credits (direct ledger grant — billing is off by default) then create an Idea Mode run", async () => {
+    // Billing is disabled by default (BILLING_ENABLED=false); the checkout route must refuse,
+    // and credits for the smoke run come from a ledger grant, not from any redirect/webhook.
+    const checkout = await req("/billing/checkout", {
       method: "POST",
       headers: { "content-type": "application/json" },
       body: JSON.stringify({ kind: "pack", credits: 30 }),
     });
-    assertStrict.ok(topup.credits_added >= 30);
+    assertStrict.equal(checkout.status, 403, "checkout must be disabled while BILLING_ENABLED=false");
+    const granted = await repo.grantCredits(orgId, 30, `smoke:topup:${Date.now()}`, { reason: "smoke_topup" });
+    assertStrict.equal(granted, true);
 
     const run = await json(`/projects/${projectId}/runs`, {
       method: "POST",

@@ -77,6 +77,8 @@ export interface OrgRow {
   plan: Plan;
   data_region: string;
   is_personal: boolean;
+  runs_frozen: boolean;
+  runs_frozen_reason: string | null;
   created_at: string;
   updated_at: string;
   deleted_at: string | null;
@@ -357,8 +359,8 @@ export interface LedgerRow {
 export interface SubscriptionRow {
   id: string;
   org_id: string;
-  stripe_customer_id: string;
-  stripe_subscription_id: string | null;
+  provider_customer_id: string;
+  provider_subscription_id: string | null;
   plan: Plan;
   status: "active" | "trialing" | "past_due" | "canceled" | "incomplete";
   current_period_end: string | null;
@@ -370,7 +372,7 @@ export interface SubscriptionRow {
 
 export interface WebhookEventRow {
   id: string;
-  provider: "stripe" | "idp";
+  provider: string;
   provider_event_id: string;
   event_type: string;
   payload: Record<string, unknown>;

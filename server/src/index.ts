@@ -28,7 +28,8 @@ import { registerRunRoutes } from "./routes/runs.js";
 import { registerDocumentRoutes } from "./routes/documents.js";
 import { registerExportRoutes } from "./routes/exports.js";
 import { registerShareRoutes } from "./routes/share.js";
-import { assertStripeWebhookConfig, registerBillingRoutes } from "./routes/billing.js";
+import { registerBillingRoutes } from "./routes/billing.js";
+import { assertBillingConfig, resolveBillingConfig } from "./services/payments.js";
 import { registerApiKeyRoutes } from "./routes/apiKeys.js";
 import { registerHealthRoutes } from "./routes/health.js";
 import { seed } from "./seed.js";
@@ -42,8 +43,10 @@ export interface AppDeps {
 
 /** Build and wire the full application without listening or seeding. */
 export async function createApp(): Promise<AppDeps> {
-  // Fail fast on insecure production configuration (A4: Stripe webhook secret).
-  assertStripeWebhookConfig(env.nodeEnv, env.stripeWebhookSecret);
+  // Fail fast on insecure production configuration (billing guard: BILLING_ENABLED=true
+  // requires PAYMENT_PROVIDER + its webhook secret; mock/test adapters refused in production).
+  const billing = resolveBillingConfig(process.env);
+  assertBillingConfig(env.nodeEnv, billing);
 
   const app = Fastify({
     logger: false,
@@ -52,10 +55,10 @@ export async function createApp(): Promise<AppDeps> {
     genReqId: () => crypto.randomUUID(),
   });
 
-  // Preserve the exact Stripe payload bytes for HMAC verification while keeping
+  // Preserve the exact webhook payload bytes for signature verification while keeping
   // ordinary JSON parsing for every route.
   app.addContentTypeParser("application/json", { parseAs: "buffer" }, (request, body, done) => {
-    if (request.url === "/v1/webhooks/stripe") {
+    if (request.url.startsWith("/v1/webhooks/")) {
       (request as typeof request & { rawBody?: Buffer }).rawBody = Buffer.from(body);
     }
     if (body.length === 0) {
@@ -96,7 +99,7 @@ export async function createApp(): Promise<AppDeps> {
   });
   registerIdempotency(app, repo);
 
-  const deps = { repo, guards, limiter, rate, hub, engine, runner, gateway };
+  const deps = { repo, guards, limiter, rate, hub, engine, runner, gateway, billing };
 
   registerAuthRoutes(app, deps);
   registerOrgRoutes(app, deps);

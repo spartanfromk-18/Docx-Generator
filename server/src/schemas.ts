@@ -111,17 +111,19 @@ export const checkoutSchema = strict({
   credits: z.coerce.number().int().optional(),
 });
 
+/** Admin-only manual credit grant (audited, ledger entry type 'adjust'). */
+export const adminGrantSchema = strict({
+  amount: z.coerce.number().positive().max(1_000_000),
+  reason: z.string().trim().min(3).max(200),
+  idempotency_key: z.string().trim().min(8).max(64).optional(),
+});
+
 export const createApiKeySchema = strict({
   name: z.string().trim().min(1).max(80),
   scopes: z.array(z.enum(["runs:write", "runs:read", "documents:read", "documents:write", "projects:read", "projects:write"])).min(1).max(6),
 });
 
-export const stripeWebhookSchema = z.object({
-  id: z.string().min(3).max(256),
-  type: z.string().min(3).max(128),
-  created: z.number().int().optional(),
-  data: z.object({ object: z.record(z.unknown()).optional() }).passthrough().optional(),
-});
+// Webhook envelopes are parsed by the PaymentProvider (services/payments.ts), not here.
 
 /** Structured-output schemas the LLM must satisfy (validated by the gateway). */
 export const llmDocumentSchema = z.object({

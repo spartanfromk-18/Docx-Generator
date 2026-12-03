@@ -88,12 +88,20 @@ export class MemoryRepo implements Repo {
     if (u) u.free_credits_granted_at = nowIso();
   }
   async createOrgWithOwner(
-    org: Omit<OrgRow, "created_at" | "updated_at" | "deleted_at">,
+    org: Omit<OrgRow, "created_at" | "updated_at" | "deleted_at" | "runs_frozen" | "runs_frozen_reason">,
     userId: string,
     role: MembershipRow["role"] = "owner",
   ): Promise<OrgRow> {
     const now = nowIso();
-    const row: OrgRow = { ...org, id: org.id ?? uuidv7(), created_at: now, updated_at: now, deleted_at: null } as OrgRow;
+    const row: OrgRow = {
+      ...org,
+      runs_frozen: false,
+      runs_frozen_reason: null,
+      id: org.id ?? uuidv7(),
+      created_at: now,
+      updated_at: now,
+      deleted_at: null,
+    } as OrgRow;
     this.orgs.set(row.id, row);
     this.memberships.set(`${row.id}:${userId}`, {
       id: uuidv7(),
@@ -148,6 +156,19 @@ export class MemoryRepo implements Repo {
       o.plan = plan;
       o.updated_at = nowIso();
     }
+  }
+  async setOrgRunsFrozen(orgId: string, frozen: boolean, reason: string | null): Promise<void> {
+    const o = this.orgs.get(orgId);
+    if (o) {
+      o.runs_frozen = frozen;
+      o.runs_frozen_reason = reason;
+      o.updated_at = nowIso();
+    }
+  }
+  async countUsers(): Promise<number> {
+    let n = 0;
+    for (const u of this.users.values()) if (!u.deleted_at) n++;
+    return n;
   }
 
   // ===== api keys =====
@@ -761,6 +782,28 @@ export class MemoryRepo implements Repo {
       created_at: nowIso(),
     });
     return true;
+  }
+  async debitCredits(orgId: string, amount: number, ledgerKey: string, meta: Record<string, unknown>): Promise<number> {
+    if (this.ledger.some((l) => l.org_id === orgId && l.ledger_key === ledgerKey)) return 0;
+    const a = await this.getCreditAccount(orgId);
+    const available = Math.max(0, r2(a.balance - a.reserved));
+    const debit = Math.min(r2(amount), available);
+    a.balance = r2(a.balance - debit);
+    a.updated_at = nowIso();
+    this.ledger.push({
+      id: uuidv7(),
+      org_id: orgId,
+      entry_type: (meta.entry_type as LedgerEntryType) ?? "refund",
+      amount: debit,
+      run_id: null,
+      stage: null,
+      ledger_key: ledgerKey,
+      balance_after: a.balance,
+      reserved_after: a.reserved,
+      metadata: meta,
+      created_at: nowIso(),
+    });
+    return debit;
   }
   async listLedger(orgId: string, limit: number): Promise<LedgerRow[]> {
     return this.ledger
