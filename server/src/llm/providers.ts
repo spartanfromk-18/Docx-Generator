@@ -1,4 +1,5 @@
 import { env } from "../env.js";
+import { NIMProvider } from "./nim.js";
 
 /** Provider-agnostic LLM interface (TRD 2.2 LLM Gateway). */
 
@@ -21,6 +22,8 @@ export interface LLMResponse {
 
 export interface LLMProvider {
   readonly name: string;
+  /** Optional model-specific circuit-breaker key. */
+  readonly breakerKey?: string;
   available(): boolean;
   complete(req: LLMRequest): Promise<LLMResponse>;
 }
@@ -130,6 +133,24 @@ export function buildProviderChain(order: string[]): LLMProvider[] {
   };
   const chain: LLMProvider[] = [];
   for (const name of order) {
+    if (name === "nim") {
+      if (!env.nimApiKey) continue;
+      const options = {
+        apiKey: env.nimApiKey,
+        baseUrl: env.nimBaseUrl,
+        reasoningEffort: env.nimReasoningEffort,
+        reviewReasoningEffort: env.nimReviewReasoningEffort,
+        maxOutputTokens: env.nimMaxOutputTokens,
+        timeoutMs: env.nimTimeoutMs,
+      };
+      const addNim = (model: string): void => {
+        if (!model || chain.some((provider) => provider.breakerKey === `nim:${model}`)) return;
+        chain.push(new NIMProvider({ ...options, model }));
+      };
+      addNim(env.nimModel);
+      addNim(env.nimModelFallback);
+      continue;
+    }
     const p = all[name];
     if (p && p.available() && !chain.includes(p)) chain.push(p);
   }

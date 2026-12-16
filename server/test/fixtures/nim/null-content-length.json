@@ -1,0 +1,15 @@
+{
+  "choices": [
+    {
+      "message": {
+        "content": null,
+        "reasoning_content": "fixture reasoning must not be returned or logged"
+      },
+      "finish_reason": "length"
+    }
+  ],
+  "usage": {
+    "prompt_tokens": 12,
+    "completion_tokens": 0
+  }
+}

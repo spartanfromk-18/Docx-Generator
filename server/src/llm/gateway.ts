@@ -4,6 +4,7 @@ import { ApiError } from "../errors.js";
 import { estimateTokens } from "../util.js";
 import type { RunRow, StageName } from "../types.js";
 import { buildProviderChain, type LLMProvider, type LLMResponse } from "./providers.js";
+import { NimModelRetiredError } from "./nim.js";
 import { mockGenerate, type MockContext } from "./mockContent.js";
 
 /**
@@ -79,8 +80,11 @@ export class LLMGateway {
   private chain: LLMProvider[];
   private breakers = new Map<string, Breaker>();
 
-  constructor(order: string[] = [...env.llmProviderOrder]) {
-    this.chain = buildProviderChain(order);
+  constructor(
+    order: string[] = [...env.llmProviderOrder],
+    providers?: LLMProvider[],
+  ) {
+    this.chain = providers ?? buildProviderChain(order);
   }
 
   private breakerFor(provider: string): Breaker {
@@ -104,7 +108,7 @@ export class LLMGateway {
     let lastError: Error | null = null;
 
     for (const provider of this.chain) {
-      const breaker = this.breakerFor(provider.name);
+      const breaker = this.breakerFor(provider.breakerKey ?? provider.name);
       if (provider.name !== "mock" && breaker.isOpen()) continue;
 
       for (let attempt = 0; attempt <= 1; attempt++) {
@@ -140,6 +144,10 @@ export class LLMGateway {
         } catch (err) {
           breaker.record(false);
           lastError = err instanceof Error ? err : new Error(String(err));
+          if (err instanceof NimModelRetiredError) {
+            console.warn(`[llm] model retired: provider=${provider.name} model=${err.model}`);
+            break;
+          }
           if (attempt === 1) break;
           continue;
         }

@@ -1,0 +1,7 @@
+{
+  "object": "list",
+  "data": [
+    { "id": "fixture/available" },
+    { "id": "fixture/fallback" }
+  ]
+}

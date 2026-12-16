@@ -17,6 +17,13 @@ function bool(name: string, fallback: boolean): boolean {
   if (v === undefined || v === "") return fallback;
   return ["1", "true", "yes", "on"].includes(v.toLowerCase());
 }
+function firstNonEmpty(...names: string[]): string {
+  for (const name of names) {
+    const value = process.env[name]?.trim();
+    if (value) return value;
+  }
+  return "";
+}
 
 export const env = {
   nodeEnv: str("NODE_ENV", "development"),
@@ -52,9 +59,9 @@ export const env = {
   openaiModel: str("OPENAI_MODEL", "gpt-4o"),
 
   // --- LLM: NVIDIA NIM provider (OpenAI-compatible POST /chat/completions) ---
-  nimApiKey: str("NIM_API_KEY", ""),
+  nimApiKey: firstNonEmpty("NVIDIA_API_KEY", "NIM_API_KEY"),
   nimBaseUrl: str("NIM_BASE_URL", "https://integrate.api.nvidia.com/v1").replace(/\/+$/, ""),
-  nimModel: str("NIM_MODEL", "mistralai/mistral-large-4-1t-a52b"),
+  nimModel: str("NIM_MODEL", ""),
   nimModelFallback: str("NIM_MODEL_FALLBACK", ""),
   nimTemperature: num("NIM_TEMPERATURE", 0.3),
   nimMaxOutputTokens: int("NIM_MAX_OUTPUT_TOKENS", 8192),

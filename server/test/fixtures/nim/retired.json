@@ -1,0 +1,6 @@
+{
+  "error": {
+    "message": "The model fixture/retired has been retired and is end-of-life.",
+    "type": "invalid_request_error"
+  }
+}

@@ -21,6 +21,7 @@
     "seed": "npm run seed --workspace server",
     "typecheck": "npm run typecheck --workspace server",
     "docker:up": "docker compose up --build -d",
-    "docker:down": "docker compose down"
+    "docker:down": "docker compose down",
+    "nim:models": "npm run nim:models --workspace server"
   }
 }

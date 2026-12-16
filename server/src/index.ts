@@ -17,6 +17,7 @@ import { makeGuards } from "./auth/guards.js";
 import { RateLimiter, makeRateLimitHooks } from "./middleware/rateLimit.js";
 import { registerIdempotency } from "./middleware/idempotency.js";
 import { LLMGateway } from "./llm/gateway.js";
+import { assertNimStartup } from "./llm/nim.js";
 import { EventHub } from "./realtime/hub.js";
 import { Engine } from "./pipeline/engine.js";
 import { PipelineRunner } from "./pipeline/runner.js";
@@ -43,6 +44,9 @@ export interface AppDeps {
 
 /** Build and wire the full application without listening or seeding. */
 export async function createApp(): Promise<AppDeps> {
+  // Validate configured NIM models before accepting traffic.
+  await assertNimStartup(process.env);
+
   // Fail fast on insecure production configuration (billing guard: BILLING_ENABLED=true
   // requires PAYMENT_PROVIDER + its webhook secret; mock/test adapters refused in production).
   const billing = resolveBillingConfig(process.env);
