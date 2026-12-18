@@ -7,6 +7,7 @@ import { Spinner } from "./components/Spinner.jsx";
 import { Landing } from "./pages/Landing.jsx";
 import { Pricing } from "./pages/Pricing.jsx";
 import { Login } from "./pages/Login.jsx";
+import { AuthCallback } from "./pages/AuthCallback.jsx";
 import { Projects } from "./pages/Projects.jsx";
 import { ProjectDetail } from "./pages/ProjectDetail.jsx";
 import { NewProject } from "./pages/NewProject.jsx";
@@ -73,6 +74,7 @@ export default function App() {
           <Route path="/" element={<Landing />} />
           <Route path="/pricing" element={<Pricing />} />
           <Route path="/login" element={<Login />} />
+          <Route path="/auth/callback" element={<AuthCallback />} />
           <Route path="/app" element={<RequireAuth><Projects /></RequireAuth>} />
           <Route path="/app/new" element={<RequireAuth><NewProject /></RequireAuth>} />
           <Route path="/app/projects/:projectId" element={<RequireAuth><ProjectDetail /></RequireAuth>} />

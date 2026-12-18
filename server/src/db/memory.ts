@@ -80,6 +80,18 @@ export class MemoryRepo implements Repo {
   async insertUser(u: Omit<UserRow, "created_at" | "updated_at"> & { created_at?: string; updated_at?: string }): Promise<UserRow> {
     const now = nowIso();
     const row: UserRow = { ...u, id: u.id ?? uuidv7(), created_at: u.created_at ?? now, updated_at: u.updated_at ?? now } as UserRow;
+    // Match PostgreSQL citext UNIQUE, including soft-deleted rows (which retain their email).
+    for (const existing of this.users.values()) {
+      if (existing.email.toLowerCase() === row.email.toLowerCase()) {
+        const error = new Error('duplicate key value violates unique constraint "users_email_key"') as Error & {
+          code?: string;
+          constraint?: string;
+        };
+        error.code = "23505";
+        error.constraint = "users_email_key";
+        throw error;
+      }
+    }
     this.users.set(row.id, row);
     return row;
   }

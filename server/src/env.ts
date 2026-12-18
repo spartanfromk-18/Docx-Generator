@@ -33,6 +33,8 @@ export const env = {
     .split(",")
     .map((s) => s.trim())
     .filter(Boolean),
+  publicApiUrl: str("PUBLIC_API_URL", "http://localhost:8787").replace(/\/+$/, ""),
+  webUrl: str("WEB_URL", "http://localhost:5173").replace(/\/+$/, ""),
 
   // --- database ---
   useMemoryDb: bool("USE_MEMORY_DB", true),

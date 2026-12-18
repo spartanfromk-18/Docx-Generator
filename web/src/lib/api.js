@@ -5,7 +5,16 @@
  */
 
 const SESSION_KEY = "specforge.session";
+const API_BASE = (import.meta.env.VITE_API_URL || "").replace(/\/+$/, "");
 const etagCache = new Map(); // path → { etag, payload }
+
+export function apiUrl(path) {
+  return `${API_BASE}${path}`;
+}
+
+export function oauthStartUrl(provider) {
+  return apiUrl(`/v1/auth/oauth/${encodeURIComponent(provider)}/start`);
+}
 
 export class ApiClientError extends Error {
   constructor(status, code, message, details, requestId) {
@@ -47,7 +56,7 @@ async function refreshSession() {
   if (!refreshing) {
     refreshing = (async () => {
       try {
-        const res = await fetch("/v1/auth/refresh", {
+        const res = await fetch(apiUrl("/v1/auth/refresh"), {
           method: "POST",
           headers: { "content-type": "application/json" },
           body: JSON.stringify({ refresh_token: session.refresh_token }),
@@ -76,7 +85,7 @@ async function rawRequest(path, { method = "GET", body, headers = {}, auth = tru
   if (method !== "GET" && method !== "HEAD") finalHeaders["idempotency-key"] = newIdempotencyKey();
   if (etag && etagCache.has(path)) finalHeaders["if-none-match"] = etagCache.get(path).etag;
 
-  const res = await fetch(path, {
+  const res = await fetch(apiUrl(path), {
     method,
     headers: finalHeaders,
     body: body !== undefined ? (typeof body === "string" || body instanceof FormData || body instanceof ArrayBuffer || body instanceof Blob ? body : JSON.stringify(body)) : undefined,

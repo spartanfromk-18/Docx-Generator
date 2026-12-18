@@ -49,6 +49,10 @@ Copy `.env.example` → `.env`. Highlights:
 | `BILLING_ENABLED` | `false` | Payments are deferred. While `false`: no payment secrets required, purchase UI hidden ("billing coming soon"), 3 free credits work. When `true` the server refuses to boot without `PAYMENT_PROVIDER` + `PAYMENT_WEBHOOK_SECRET` |
 | `PAYMENT_PROVIDER` / `PAYMENT_WEBHOOK_SECRET` | empty | Provider adapter name + webhook HMAC secret. Only `mock`/`test` exist today (refused in production); credits are granted only from verified webhooks |
 | `MAX_USERS` | `0` (unlimited) | Stops new sign-ups once this many users exist (free-beta cap); existing users still log in |
+| `PUBLIC_API_URL` / `WEB_URL` | `http://localhost:8787` / `http://localhost:5173` | Trusted OAuth `redirect_uri` base and post-login web URL; `WEB_URL` must match an allowed `CORS_ORIGIN` |
+| `GITHUB_CLIENT_ID` / `GITHUB_CLIENT_SECRET`, `GOOGLE_CLIENT_ID` / `GOOGLE_CLIENT_SECRET` | empty | Enable GitHub/Google OAuth; register the provider callbacks shown below |
+
+Register `${PUBLIC_API_URL}/v1/auth/oauth/github/callback` and `${PUBLIC_API_URL}/v1/auth/oauth/google/callback` with the respective providers. OAuth state and one-time exchange codes are **in-memory, single-instance stores**: run exactly one API instance and do not load-balance OAuth callbacks across replicas.
 
 ## Architecture
 
@@ -95,7 +99,9 @@ Base URL `http://localhost:8787/v1`. Mutating requests require an `Idempotency-K
 
 | Method + path | Purpose |
 | --- | --- |
-| `POST /auth/dev-login` | Create/login a demo user (auto-verified, grants 3 credits once) |
+| `POST /auth/dev-login` | Create/login a demo user (auto-verified, grants 3 credits once); always disabled in production |
+| `GET /auth/oauth/:provider/start`, `GET /auth/oauth/:provider/callback` | GitHub/Google authorization-code + PKCE flow; callback redirects to `WEB_URL/auth/callback#code=…` |
+| `POST /auth/oauth/exchange` | Exchange a single-use, 60-second fragment code for a session (no tokens in URLs) |
 | `POST /auth/refresh`, `POST /auth/switch-org` | Token rotation / org switching |
 | `GET /.well-known/jwks.json` | RS256 public keys |
 | `POST/GET/PATCH/DELETE /projects…` | Project CRUD (keyset pagination, ETag, soft delete) |
@@ -137,7 +143,7 @@ git push -u origin main
 
 | Area | Status | Notes |
 |------|--------|-------|
-| Auth (dev-login, RS256 JWT, JWKS, API keys) | REAL, TESTED | Smoke + DB-safety suites pass on both backends |
+| Auth (GitHub/Google OAuth, dev-login, RS256 JWT, JWKS, API keys) | REAL, TESTED | 21 mocked-provider OAuth tests cover PKCE/state/code replay and expiry, verified-email identity/linking, outages, concurrency, credits, and production dev-login; smoke + DB-safety suites also pass |
 | Credits ledger (reserve → settle/release) | REAL, TESTED | Exactly-once free grant and duplicate settlement-key tests pass on Postgres (`server/test/db-safety.test.ts`) |
 | DOCX / MD / ZIP export | REAL, TESTED | `server/test/exports.test.ts`: DOCX is a valid OOXML zip with `word/document.xml`, ZIP bundle contains PRD/SCHEMA md+docx + `schema.sql` |
 | Crawler SSRF guard | REAL, TESTED | `crawler.test.ts` + `crawl-security.test.ts`: private IPv4/IPv6, `169.254.169.254`, DNS rebinding (every resolved address checked), redirect-to-internal, robots.txt, prompt-injection scan |
