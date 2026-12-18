@@ -17,7 +17,26 @@ const repositoryMigrations = path.resolve(
   "migrations",
 );
 
-async function resetPublicSchema(client: pg.Client): Promise<void> {
+function assertDisposableMigrationDatabase(databaseUrl: string): void {
+  let parsed: URL;
+  try {
+    parsed = new URL(databaseUrl);
+  } catch {
+    throw new Error("Refusing destructive migration tests with an invalid database URL.");
+  }
+  const hostname = parsed.hostname.replace(/^\[|\]$/g, "").toLowerCase();
+  const databaseName = decodeURIComponent(parsed.pathname.replace(/^\/+/, "")).toLowerCase();
+  const localHost = ["localhost", "127.0.0.1", "::1"].includes(hostname);
+  if (!localHost) {
+    throw new Error("Refusing destructive migration tests against a non-local database.");
+  }
+  if (databaseName !== "specforge_b" && !databaseName.includes("test")) {
+    throw new Error("Refusing destructive migration tests against a non-test database.");
+  }
+}
+
+async function resetPublicSchema(client: pg.Client, databaseUrl: string): Promise<void> {
+  assertDisposableMigrationDatabase(databaseUrl);
   await client.query("DROP SCHEMA IF EXISTS public CASCADE");
   await client.query("CREATE SCHEMA public");
   await client.query("GRANT ALL ON SCHEMA public TO postgres");
@@ -27,20 +46,32 @@ describe("versioned SQL migration runner", { skip: requiresMigrations ? "require
   let admin: pg.Client;
 
   before(async () => {
+    assertDisposableMigrationDatabase(migrationUrl);
     admin = new pg.Client({ connectionString: migrationUrl });
     await admin.connect();
-    await resetPublicSchema(admin);
+    await resetPublicSchema(admin, migrationUrl);
   });
 
   after(async () => {
     if (admin) {
-      await resetPublicSchema(admin);
+      await resetPublicSchema(admin, migrationUrl);
       await runMigrations({
         databaseUrl: migrationUrl,
         migrationsDir: repositoryMigrations,
       });
       await admin.end();
     }
+  });
+
+  it("refuses destructive resets against a non-local database", () => {
+    assert.throws(
+      () => assertDisposableMigrationDatabase("postgresql://postgres@db.example.test/production"),
+      /non-local database/,
+    );
+    assert.throws(
+      () => assertDisposableMigrationDatabase("postgresql://postgres@localhost:5432/postgres"),
+      /non-test database/,
+    );
   });
 
   it("runs twice without error and records the applied version", async () => {
