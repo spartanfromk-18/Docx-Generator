@@ -49,10 +49,14 @@ jobs:
       - name: Install dependencies
         run: npm ci
 
-      - name: Test migration runner
+      - name: Test migration and Supabase hardening
         env:
           USE_MEMORY_DB: "false"
-        run: node --import tsx --test server/test/migrations.test.ts
+        run: >-
+          node --import tsx --test --test-concurrency=1
+          server/test/migrations.test.ts
+          server/test/supabase-hardening.test.ts
+          server/test/gen-keys.test.ts
 
       - name: Build non-root API image
         run: docker build --tag specforge:test .
