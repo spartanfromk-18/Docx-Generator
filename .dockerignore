@@ -1,0 +1,16 @@
+.git
+.github
+.gitignore
+node_modules
+**/node_modules
+server/dist
+web/dist
+server/.data
+coverage
+logs
+*.log
+.env
+.env.*
+!.env.example
+.specforge-resume.md
+.specforge-resume-platform.md
