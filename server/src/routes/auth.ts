@@ -5,92 +5,29 @@ import { scopesForRole } from "../auth/guards.js";
 import { devLoginSchema, refreshSchema, switchOrgSchema } from "../schemas.js";
 import { parseBody, requireAuth } from "./helpers.js";
 import { forbidden, unauthorized, notFound } from "../errors.js";
-import { writeAudit, auditEntry } from "../services/audit.js";
-import { uuidv7, nowIso, hostOf } from "../util.js";
+import { completeUserLogin } from "./session.js";
 import type { RouteDeps } from "./deps.js";
 
 export function registerAuthRoutes(app: FastifyInstance, deps: RouteDeps): void {
   const { repo, limiter, rate } = deps;
-  /**
-   * Development login — auto-verifies email (risk_score 0) and grants the 3-credit
-   * free tier exactly once (ledger key `free:<user_id>`).
-   */
+  /** Development login shares the exact-once grant and account-safety path with OAuth. */
   app.post("/v1/auth/dev-login", async (request, reply) => {
     const body = parseBody(devLoginSchema, request.body);
-    const devLoginEnabled = process.env.NODE_ENV !== "production" || process.env.SPECFORGE_ENABLE_DEV_LOGIN === "1";
-    if (!devLoginEnabled) throw forbidden("DEV_LOGIN_DISABLED", "Development login is disabled in production.");
+    if (process.env.NODE_ENV === "production") {
+      throw forbidden("DEV_LOGIN_DISABLED", "Development login is disabled in production.");
+    }
 
     // Brute-force guard: 5 attempts per (ip, email) per 10 minutes.
-    const emailHash = Buffer.from(body.email).toString("base64url").slice(0, 16);
+    const emailHash = Buffer.from(body.email.toLowerCase()).toString("base64url").slice(0, 16);
     rate.guardResult(reply, limiter.login(request.ip, emailHash), 30);
 
-    let user = await repo.findUserByEmail(body.email);
-    if (!user) {
-      // Free-beta cost protection: MAX_USERS stops new sign-ups once reached (existing users still log in).
-      const maxUsers = Number(process.env.MAX_USERS ?? "0");
-      if (Number.isFinite(maxUsers) && maxUsers > 0 && (await repo.countUsers()) >= maxUsers) {
-        throw forbidden("SIGNUPS_CLOSED", "Sign-ups are temporarily closed (user limit reached).");
-      }
-      user = await repo.insertUser({
-        id: uuidv7(),
-        email: body.email,
-        email_verified_at: nowIso(),
-        display_name: body.display_name ?? body.email.split("@")[0],
-        idp_subject: `dev:${body.email}`,
-        locale: "en",
-        risk_score: 0,
-        free_credits_granted_at: null,
-        created_at: nowIso(),
-        updated_at: nowIso(),
-        deleted_at: null,
-      });
-    }
-    let orgs = await repo.listOrgsForUser(user.id);
-    if (orgs.length === 0) {
-      const base = body.display_name ? `${body.display_name}'s Workspace` : `${user.email.split("@")[0]}-workspace`;
-      let slug = base.toLowerCase().replace(/[^a-z0-9]+/g, "-").replace(/^-+|-+$/g, "").slice(0, 50) || "workspace";
-      if (await repo.findOrgBySlug(slug)) slug = `${slug}-${user.id.slice(0, 6)}`;
-      const org = await repo.createOrgWithOwner(
-        { id: uuidv7(), name: base, slug, plan: "free", data_region: "us", is_personal: true },
-        user.id,
-      );
-      orgs = [{ org, role: "owner" }];
-    }
-    const { org, role } = orgs[0];
-
-    // Exactly-once free signup grant (3 credits) — the ledger key enforces uniqueness.
-    const fresh = await repo.findUserById(user.id);
-    if (fresh && !fresh.free_credits_granted_at) {
-      await repo.grantCredits(org.id, 3, `free:${user.id}`, { reason: "signup_grant", user_id: user.id });
-      await repo.markFreeCreditsGranted(user.id);
-    }
-
-    const scopes = scopesForRole(role);
-    const { token: accessToken } = await signAccessToken({ sub: user.id, org: org.id, role, plan: org.plan, scope: scopes.join(" "), email: user.email });
-    const refreshToken = await signRefreshToken(user.id, org.id);
-    await writeAudit(repo, [
-      auditEntry({
-        org_id: org.id,
-        actor_user_id: user.id,
-        actor_type: "user",
-        action: "auth.dev_login",
-        resource_type: "user",
-        resource_id: user.id,
-        ip: request.ip,
-        user_agent: request.headers["user-agent"] ?? null,
-        metadata: { host: hostOf(request.headers.host ?? "") },
-      }),
-    ]);
-
-    reply.code(200).send({
-      access_token: accessToken,
-      refresh_token: refreshToken,
-      token_type: "Bearer",
-      expires_in: 900,
-      user: { id: user.id, email: user.email, display_name: user.display_name },
-      org: { id: org.id, name: org.name, slug: org.slug, plan: org.plan, role },
-      orgs: orgs.map((o) => ({ id: o.org.id, name: o.org.name, slug: o.org.slug, plan: o.org.plan, role: o.role })),
+    const session = await completeUserLogin(deps, request, {
+      email: body.email,
+      displayName: body.display_name,
+      idpSubject: `dev:${body.email}`,
+      action: "auth.dev_login",
     });
+    reply.code(200).send(session);
   });
 
   app.post("/v1/auth/refresh", async (request, reply) => {

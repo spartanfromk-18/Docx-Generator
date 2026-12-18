@@ -8,39 +8,78 @@ import { env } from "../env.js";
 import { uuidv7, nowIso, hostOf } from "../util.js";
 import type { RouteDeps } from "./deps.js";
 
-export async function completeUserLogin(
-  deps: RouteDeps,
-  request: FastifyRequest,
-  opts: {
-    email: string;
-    displayName?: string;
-    idpSubject: string;
-    action: string;
-    metadata?: Record<string, unknown>;
-  },
-) {
+interface LoginOptions {
+  email: string;
+  displayName?: string;
+  idpSubject: string;
+  action: string;
+  metadata?: Record<string, unknown>;
+}
+
+// OAuth state is process-local and supports one API instance. Serialize same-email first logins
+// here too, so concurrent callbacks cannot create duplicate personal workspaces before the
+// database unique-email recovery below gets a chance to run.
+const emailLoginLocks = new Map<string, Promise<void>>();
+
+async function serializeEmailLogin<T>(email: string, fn: () => Promise<T>): Promise<T> {
+  const previous = emailLoginLocks.get(email) ?? Promise.resolve();
+  let release!: () => void;
+  const current = new Promise<void>((resolve) => { release = resolve; });
+  emailLoginLocks.set(email, current);
+  await previous;
+  try {
+    return await fn();
+  } finally {
+    release();
+    if (emailLoginLocks.get(email) === current) emailLoginLocks.delete(email);
+  }
+}
+
+function isUniqueEmailViolation(error: unknown): boolean {
+  const pgError = error as { code?: string; constraint?: string; message?: string };
+  return pgError?.code === "23505"
+    && (pgError.constraint === "users_email_key" || /users_email_key/.test(pgError.message ?? ""));
+}
+
+export async function completeUserLogin(deps: RouteDeps, request: FastifyRequest, opts: LoginOptions) {
+  const email = opts.email.trim().toLowerCase();
+  const normalizedOpts = { ...opts, email, displayName: opts.displayName?.trim().slice(0, 120) || undefined };
+  return serializeEmailLogin(email, () => completeSerializedUserLogin(deps, request, normalizedOpts));
+}
+
+async function completeSerializedUserLogin(deps: RouteDeps, request: FastifyRequest, opts: LoginOptions) {
   const { repo } = deps;
   let user = await repo.findUserByEmail(opts.email);
+  if (user?.deleted_at) throw forbidden("ACCOUNT_DISABLED", "This account is not available.");
   if (!user) {
     // Free-beta cost protection: MAX_USERS stops new sign-ups once reached.
     const maxUsers = Number(process.env.MAX_USERS ?? "0");
     if (Number.isFinite(maxUsers) && maxUsers > 0 && (await repo.countUsers()) >= maxUsers) {
       throw forbidden("SIGNUPS_CLOSED", "Sign-ups are temporarily closed (user limit reached).");
     }
-    user = await repo.insertUser({
-      id: uuidv7(),
-      email: opts.email,
-      email_verified_at: nowIso(),
-      display_name: opts.displayName ?? opts.email.split("@")[0],
-      idp_subject: opts.idpSubject,
-      locale: "en",
-      risk_score: 0,
-      free_credits_granted_at: null,
-      created_at: nowIso(),
-      updated_at: nowIso(),
-      deleted_at: null,
-    });
+    try {
+      user = await repo.insertUser({
+        id: uuidv7(),
+        email: opts.email,
+        email_verified_at: nowIso(),
+        display_name: opts.displayName ?? opts.email.split("@")[0],
+        idp_subject: opts.idpSubject,
+        locale: "en",
+        risk_score: 0,
+        free_credits_granted_at: null,
+        created_at: nowIso(),
+        updated_at: nowIso(),
+        deleted_at: null,
+      });
+    } catch (error) {
+      if (!isUniqueEmailViolation(error)) throw error;
+      // Another first sign-in may have committed the same verified email after our initial read.
+      // Re-read and continue as that user instead of turning a normal race into a 500 response.
+      user = await repo.findUserByEmail(opts.email);
+      if (!user) throw forbidden("ACCOUNT_DISABLED", "This account is not available.");
+    }
   }
+  if (user.deleted_at) throw forbidden("ACCOUNT_DISABLED", "This account is not available.");
 
   let orgs = await repo.listOrgsForUser(user.id);
   if (orgs.length === 0) {
@@ -55,9 +94,12 @@ export async function completeUserLogin(
   }
   const { org, role } = orgs[0];
 
-  // Exactly-once free signup grant (3 credits) — the ledger key enforces uniqueness.
+  // Re-check activation before issuing tokens, and grant exactly 3 credits once. The ledger key
+  // enforces uniqueness; the per-email serialization prevents duplicate personal organizations.
   const fresh = await repo.findUserById(user.id);
-  if (fresh && !fresh.free_credits_granted_at) {
+  if (!fresh || fresh.deleted_at) throw forbidden("ACCOUNT_DISABLED", "This account is not available.");
+  user = fresh;
+  if (!fresh.free_credits_granted_at) {
     await repo.grantCredits(org.id, 3, `free:${user.id}`, { reason: "signup_grant", user_id: user.id });
     await repo.markFreeCreditsGranted(user.id);
   }

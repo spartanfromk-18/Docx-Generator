@@ -9,6 +9,8 @@ export const devLoginSchema = strict({
   display_name: z.string().trim().min(1).max(120).optional(),
 });
 
+export const oauthExchangeSchema = strict({ code: z.string().min(20).max(512) });
+
 export const refreshSchema = strict({ refresh_token: z.string().min(10).max(4096) });
 export const switchOrgSchema = strict({ org_id: z.string().uuid() });
 

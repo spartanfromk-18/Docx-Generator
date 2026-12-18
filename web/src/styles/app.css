@@ -58,7 +58,7 @@ code, pre { font-family: var(--font-mono); }
   min-height: 38px; padding: 0 var(--space-4);
   background: var(--color-surface); color: var(--color-text-primary); border-color: var(--color-border);
 }
-.btn:hover:not(:disabled) { border-color: var(--color-border-strong); }
+.btn:hover:not(:disabled) { border-color: var(--color-border-strong); text-decoration: none; }
 .btn:active:not(:disabled) { transform: translateY(1px); }
 .btn:disabled { opacity: 0.55; cursor: not-allowed; }
 .btn-primary { background: var(--color-brand); color: var(--color-brand-contrast); border-color: transparent; }

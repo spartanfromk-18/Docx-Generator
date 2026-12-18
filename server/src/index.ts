@@ -21,6 +21,7 @@ import { EventHub } from "./realtime/hub.js";
 import { Engine } from "./pipeline/engine.js";
 import { PipelineRunner } from "./pipeline/runner.js";
 import { registerAuthRoutes } from "./routes/auth.js";
+import { registerOAuthRoutes } from "./routes/oauth.js";
 import { registerOrgRoutes } from "./routes/orgs.js";
 import { registerProjectRoutes } from "./routes/projects.js";
 import { registerSourceRoutes } from "./routes/sources.js";
@@ -102,6 +103,7 @@ export async function createApp(): Promise<AppDeps> {
   const deps = { repo, guards, limiter, rate, hub, engine, runner, gateway, billing };
 
   registerAuthRoutes(app, deps);
+  registerOAuthRoutes(app, deps);
   registerOrgRoutes(app, deps);
   registerProjectRoutes(app, deps);
   registerSourceRoutes(app, deps);

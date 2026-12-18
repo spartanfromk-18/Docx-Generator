@@ -58,6 +58,12 @@ export function AuthProvider({ children }) {
     return data;
   }, [applySession]);
 
+  const exchangeOAuthCode = useCallback(async (code) => {
+    const data = await api.post("/v1/auth/oauth/exchange", { code }, { auth: false });
+    applySession(data);
+    return data;
+  }, [applySession]);
+
   const logout = useCallback(() => {
     setSession(null);
     setState({ user: null, org: null, orgs: [], ready: true });
@@ -85,12 +91,13 @@ export function AuthProvider({ children }) {
       credits,
       setCredits,
       devLogin,
+      exchangeOAuthCode,
       logout,
       switchOrg,
       refreshCredits,
       isAuthed: Boolean(state.user),
     }),
-    [state, credits, devLogin, logout, switchOrg, refreshCredits],
+    [state, credits, devLogin, exchangeOAuthCode, logout, switchOrg, refreshCredits],
   );
 
   return <AuthContext.Provider value={value}>{children}</AuthContext.Provider>;

@@ -9,6 +9,8 @@
  *   email_verified claim of the userinfo endpoint). Unverified emails are rejected.
  * - Accounts are linked by verified email: an existing user with that email is signed in
  *   instead of creating a duplicate account.
+ * - Sessions cross the browser boundary only as a single-use, 60-second code in the URL fragment.
+ *   Both in-memory stores require a single API instance.
  *
  * Provider endpoints are overridable via env (OAUTH_<PROVIDER>_*_URL) so tests can point them
  * at a mocked provider and CI never depends on GitHub/Google.
@@ -65,6 +67,10 @@ export const OAUTH_PROVIDERS: Record<OAuthProviderName, OAuthProviderConfig> = {
   },
 };
 
+export const OAUTH_FETCH_TIMEOUT_MS = 10_000;
+export const OAUTH_STATE_TTL_MS = 10 * 60_000;
+export const OAUTH_LOGIN_CODE_TTL_MS = 60_000;
+
 export function envStr(name: string, fallback = ""): string {
   const v = process.env[name];
   return v === undefined || v === "" ? fallback : v;
@@ -111,24 +117,29 @@ export function pkcePair(): { verifier: string; challenge: string } {
   return { verifier, challenge };
 }
 
-// ===== state store (single-use, TTL) =====
+// ===== in-memory, single-use stores (single API instance only) =====
 interface StateEntry {
   provider: OAuthProviderName;
   verifier: string;
   exp: number;
 }
-const STATE_TTL_MS = 10 * 60_000;
+interface LoginCodeEntry {
+  session: unknown;
+  exp: number;
+}
 const states = new Map<string, StateEntry>();
+const loginCodes = new Map<string, LoginCodeEntry>();
 
 function sweepExpiredStates(): void {
   const now = Date.now();
-  for (const [k, v] of states) if (v.exp < now) states.delete(k);
+  for (const [k, v] of states) if (v.exp <= now) states.delete(k);
+  for (const [k, v] of loginCodes) if (v.exp <= now) loginCodes.delete(k);
 }
 
 export function createState(provider: OAuthProviderName, verifier: string): string {
   if (states.size > 10_000) sweepExpiredStates();
   const state = randomBytes(24).toString("base64url");
-  states.set(state, { provider, verifier, exp: Date.now() + STATE_TTL_MS });
+  states.set(state, { provider, verifier, exp: Date.now() + OAUTH_STATE_TTL_MS });
   return state;
 }
 
@@ -137,11 +148,42 @@ export function consumeState(state: string, provider: OAuthProviderName): string
   const entry = states.get(state);
   if (!entry) return null;
   states.delete(state);
-  if (entry.exp < Date.now() || entry.provider !== provider) return null;
+  if (entry.exp <= Date.now() || entry.provider !== provider) return null;
   return entry.verifier;
 }
 
-// ===== token exchange + profile =====
+/** The session stays server-side; only this opaque, single-use code enters the URL fragment. */
+export function createLoginCode<T>(session: T): string {
+  if (loginCodes.size > 10_000) sweepExpiredStates();
+  const code = randomBytes(32).toString("base64url");
+  loginCodes.set(code, { session, exp: Date.now() + OAUTH_LOGIN_CODE_TTL_MS });
+  return code;
+}
+
+/** A code is consumed on every lookup, including an expired or otherwise invalid attempt. */
+export function consumeLoginCode<T>(code: string): T | null {
+  const entry = loginCodes.get(code);
+  if (!entry) return null;
+  loginCodes.delete(code);
+  if (entry.exp <= Date.now()) return null;
+  return entry.session as T;
+}
+
+// ===== token exchange + profile (all provider fetches have a 10-second timeout) =====
+
+function record(value: unknown): Record<string, unknown> | null {
+  return typeof value === "object" && value !== null && !Array.isArray(value)
+    ? value as Record<string, unknown>
+    : null;
+}
+
+async function responseJson(res: Response, failureCode: string): Promise<unknown> {
+  try {
+    return await res.json();
+  } catch {
+    throw unauthorized(failureCode, "The identity provider returned an invalid response.");
+  }
+}
 
 export async function exchangeCode(
   cfg: OAuthProviderConfig,
@@ -164,16 +206,15 @@ export async function exchangeCode(
       method: "POST",
       headers: { "content-type": "application/x-www-form-urlencoded", accept: "application/json" },
       body: body.toString(),
+      signal: AbortSignal.timeout(OAUTH_FETCH_TIMEOUT_MS),
     });
   } catch {
     throw unauthorized("OAUTH_PROVIDER_UNREACHABLE", "The identity provider could not be reached.");
   }
-  const payload = (await res.json().catch(() => null)) as Record<string, unknown> | null;
-  if (!res.ok || !payload || typeof payload.access_token !== "string") {
-    throw unauthorized(
-      "OAUTH_CODE_EXCHANGE_FAILED",
-      `The provider rejected the authorization code (${(payload?.error as string) ?? res.status}).`,
-    );
+  const payload = record(await responseJson(res, "OAUTH_CODE_EXCHANGE_FAILED"));
+  if (!res.ok || !payload || typeof payload.access_token !== "string" || !payload.access_token) {
+    // Never echo provider error descriptions or response bodies to the browser.
+    throw unauthorized("OAUTH_CODE_EXCHANGE_FAILED", "The authorization code could not be exchanged.");
   }
   return payload.access_token;
 }
@@ -185,20 +226,30 @@ export interface OAuthProfile {
   displayName: string | null;
 }
 
-async function getJson(url: string, headers: Record<string, string>): Promise<Record<string, unknown>> {
+async function getJson(url: string, headers: Record<string, string>): Promise<unknown> {
   let res: Response;
   try {
-    res = await fetch(url, { headers });
+    res = await fetch(url, { headers, signal: AbortSignal.timeout(OAUTH_FETCH_TIMEOUT_MS) });
   } catch {
     throw unauthorized("OAUTH_PROVIDER_UNREACHABLE", "The identity provider could not be reached.");
   }
-  if (!res.ok) throw unauthorized("OAUTH_PROFILE_FAILED", `Provider profile request failed (HTTP ${res.status}).`);
-  return (await res.json()) as Record<string, unknown>;
+  const payload = await responseJson(res, "OAUTH_PROVIDER_INVALID_RESPONSE");
+  if (!res.ok) {
+    throw unauthorized("OAUTH_PROFILE_FAILED", "The identity provider profile could not be loaded.");
+  }
+  return payload;
+}
+
+function githubSubject(value: unknown): string {
+  if (typeof value === "number" && Number.isSafeInteger(value) && value > 0) return String(value);
+  if (typeof value === "string" && /^[1-9]\d*$/.test(value)) return value;
+  return "";
 }
 
 /**
- * Fetch the provider profile. GitHub: /user + /user/emails, and only an entry that is BOTH
- * primary and verified counts as verified. Google: userinfo email_verified claim.
+ * Fetch the provider profile. GitHub: /user + /user/emails; ONLY an entry that is BOTH
+ * primary and verified is accepted, with no public-email or other-email fallback. Its subject
+ * is exclusively the numeric GitHub id (never login). Google: userinfo sub + email_verified.
  */
 export async function fetchProfile(cfg: OAuthProviderConfig, accessToken: string): Promise<OAuthProfile> {
   if (cfg.name === "github") {
@@ -207,39 +258,39 @@ export async function fetchProfile(cfg: OAuthProviderConfig, accessToken: string
       "user-agent": "specforge-api",
       accept: "application/vnd.github+json",
     };
-    const user = await getJson(envStr(cfg.profileUrlEnv, cfg.defaults.profile), authHeaders);
-    const subject = String(user.id ?? user.login ?? "");
-    const publicEmail = typeof user.email === "string" ? user.email : null;
-    const displayName = typeof user.name === "string" && user.name ? user.name : (typeof user.login === "string" ? user.login : null);
-    // /user/emails: only primary && verified is acceptable.
-    let emails: { email: string; primary: boolean; verified: boolean }[] = [];
-    try {
-      const raw = await getJson(envStr(cfg.emailsUrlEnv, cfg.defaults.emails), authHeaders);
-      if (Array.isArray(raw)) emails = raw as typeof emails;
-    } catch {
-      emails = []; // app without user:email scope → fall back to public email, treated as UNVERIFIED
-    }
-    const primaryVerified = emails.find((e) => e.primary && e.verified);
-    const anyVerified = emails.find((e) => e.verified);
-    const chosen = primaryVerified ?? anyVerified ?? null;
+    const user = record(await getJson(envStr(cfg.profileUrlEnv, cfg.defaults.profile), authHeaders));
+    if (!user) throw unauthorized("OAUTH_PROFILE_INVALID", "The identity provider returned an invalid profile.");
+    const subject = githubSubject(user.id);
+    const displayName = typeof user.name === "string" && user.name
+      ? user.name
+      : (typeof user.login === "string" ? user.login : null);
+    const raw = await getJson(envStr(cfg.emailsUrlEnv, cfg.defaults.emails), authHeaders);
+    const emails = Array.isArray(raw) ? raw : [];
+    const primaryVerified = emails.find((entry) => {
+      const email = record(entry);
+      return email?.primary === true && email.verified === true
+        && typeof email.email === "string" && Boolean(email.email.trim());
+    });
+    const chosen = record(primaryVerified);
     return {
       subject,
-      email: chosen?.email ?? publicEmail,
+      email: typeof chosen?.email === "string" ? chosen.email : null,
       emailVerified: Boolean(chosen),
       displayName,
     };
   }
-  // google
-  const info = await getJson(envStr(cfg.profileUrlEnv, cfg.defaults.profile), {
+
+  const info = record(await getJson(envStr(cfg.profileUrlEnv, cfg.defaults.profile), {
     authorization: `Bearer ${accessToken}`,
     accept: "application/json",
-  });
+  }));
+  if (!info) throw unauthorized("OAUTH_PROFILE_INVALID", "The identity provider returned an invalid profile.");
   const email = typeof info.email === "string" ? info.email : null;
   const verified = info.email_verified === true || info.email_verified === "true";
   return {
-    subject: String(info.sub ?? ""),
+    subject: typeof info.sub === "string" ? info.sub.trim() : "",
     email,
-    emailVerified: verified && Boolean(email),
+    emailVerified: verified && Boolean(email?.trim()),
     displayName: typeof info.name === "string" && info.name ? info.name : null,
   };
 }
