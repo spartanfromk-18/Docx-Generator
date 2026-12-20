@@ -84,8 +84,13 @@ async function completeSerializedUserLogin(deps: RouteDeps, request: FastifyRequ
   let orgs = await repo.listOrgsForUser(user.id);
   if (orgs.length === 0) {
     const base = opts.displayName ? `${opts.displayName}'s Workspace` : `${user.email.split("@")[0]}-workspace`;
-    let slug = base.toLowerCase().replace(/[^a-z0-9]+/g, "-").replace(/^-+|-+$/g, "").slice(0, 50) || "workspace";
-    if (await repo.findOrgBySlug(slug)) slug = `${slug}-${user.id.slice(0, 6)}`;
+    // Keep the readable prefix short enough to leave room for the unique suffix (36-char uuidv7)
+    // within the 63-char slug CHECK constraint: base <= 26 + "-" + 36 = 63. The unique suffix is
+    // ALWAYS appended (never just checked before insert): a read-then-insert check races
+    // concurrent first-sign-ins with the same display name, and uuidv7 time-prefixed ids
+    // generated in the same millisecond share their first characters.
+    const baseSlug = base.toLowerCase().replace(/[^a-z0-9]+/g, "-").replace(/^-+|-+$/g, "").slice(0, 26) || "workspace";
+    const slug = `${baseSlug}-${user.id}`;
     const org = await repo.createOrgWithOwner(
       { id: uuidv7(), name: base, slug, plan: "free", data_region: "us", is_personal: true },
       user.id,

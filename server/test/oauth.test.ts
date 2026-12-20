@@ -531,6 +531,20 @@ describe("account creation, linking, and login policy", () => {
     assert.equal(ledger.filter((entry) => entry.ledger_key === `free:${first.user.id}`).length, 1);
   });
 
+  it("creates distinct personal workspaces for people sharing a display name", async () => {
+    const deps = { repo } as RouteDeps;
+    const emailA = `same-name-a-${RUN}@example.com`;
+    const emailB = `same-name-b-${RUN}@example.com`;
+    const [first, second] = await Promise.all([
+      completeUserLogin(deps, fakeRequest(), { email: emailA, displayName: "Shared Display Name", idpSubject: `github:same-name-a-${RUN}`, action: "auth.oauth_login" }),
+      completeUserLogin(deps, fakeRequest(), { email: emailB, displayName: "Shared Display Name", idpSubject: `github:same-name-b-${RUN}`, action: "auth.oauth_login" }),
+    ]);
+    assert.notEqual(first.org.id, second.org.id);
+    assert.notEqual(first.org.slug, second.org.slug);
+    assert.equal(first.orgs.length, 1);
+    assert.equal(second.orgs.length, 1);
+  });
+
   it("does not allow a soft-deleted user to sign in again", async () => {
     const email = `deleted-${RUN}@example.com`;
     const user = await repo.insertUser({
