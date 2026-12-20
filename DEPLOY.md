@@ -4,10 +4,22 @@ This runbook deploys the API as one Docker container and the web app as a static
 
 ## Architecture
 
-- **API:** Fastify, in-process pipeline engine, and SSE. One instance only until the engine and event hub use an external queue/broker.
+- **API:** Fastify, in-process pipeline engine, and SSE. One instance only until the engine and event hub use an external queue/broker. The OAuth state and one-time exchange-code stores are also in-memory (see "OAuth sign-in and the single-instance rule").
 - **Web:** Vite SPA on Vercel. It talks only to the API through `VITE_API_URL`.
 - **Database:** Supabase Postgres. Runtime uses the **transaction pooler (port 6543)**. Migrations use the **session pooler (port 5432)**.
 - **Long jobs:** Generation runs can take 150–240 seconds and stream SSE. The API host must stay awake for the full job.
+
+## OAuth sign-in and the single-instance rule
+
+GitHub and Google sign-in use the authorization-code flow with PKCE. The OAuth **state** store and the **one-time exchange code** store are held in process memory (`server/src/auth/oauth.ts`). Consequences you must design for:
+
+- Run **exactly one API instance**. Do not scale out, and do not load-balance `/v1/auth/oauth/*` across replicas — a callback or exchange that lands on a different process will fail with an invalid-state/one-time-code error.
+- **Any restart or redeploy invalidates logins currently in progress.** Users mid-login will see an error and can simply retry; already-issued sessions are unaffected (access/refresh tokens are self-contained).
+- Session affinity is not a workaround: the stores are not shared, so even sticky sessions do not help correctness across restarts.
+- Register these exact callback URLs with the providers (they are derived from `PUBLIC_API_URL`, with no Host-header derivation at runtime):
+  - GitHub: `${PUBLIC_API_URL}/v1/auth/oauth/github/callback`
+  - Google: `${PUBLIC_API_URL}/v1/auth/oauth/google/callback`
+- `PUBLIC_API_URL` is the only source of the redirect URI. If you change the public origin, update `PUBLIC_API_URL` and re-register the callbacks with both providers.
 
 ## Deployment order
 
@@ -86,7 +98,7 @@ Use a paid, always-on Docker host (for example a paid Render service, Fly.io, Ra
 - a health check against `/v1/health/deep`;
 - logs and alerting for restarts, provider failures, and failed jobs.
 
-Run **one API instance**. The current engine, circuit-breaker state, rate limiter, and SSE hub are in process. Multiple replicas would split jobs and streams. Horizontal scaling requires an external job queue and event broker and is not part of this deployment.
+Run **one API instance**. The current engine, circuit-breaker state, rate limiter, SSE hub, and the OAuth state/one-time-code stores are in process. Multiple replicas would split jobs, streams, and in-flight logins. Horizontal scaling requires an external job queue, event broker, and shared auth-state store and is not part of this deployment. Expect any restart to invalidate OAuth logins currently in progress; users retry and succeed.
 
 ## Vercel web deployment
 
