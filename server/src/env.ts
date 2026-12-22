@@ -47,6 +47,7 @@ export const env = {
 
   // --- auth ---
   jwtSecret: str("JWT_SECRET", "dev-only-change-me"),
+  jwtPrivateKeyB64: str("JWT_PRIVATE_KEY_B64", ""),
   accessTokenTtlSec: int("ACCESS_TOKEN_TTL_SEC", 15 * 60),
   refreshTokenTtlSec: int("REFRESH_TOKEN_TTL_SEC", 30 * 24 * 60 * 60),
 

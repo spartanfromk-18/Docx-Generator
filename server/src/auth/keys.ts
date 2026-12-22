@@ -1,18 +1,23 @@
-import { existsSync, mkdirSync, readFileSync, writeFileSync } from "node:fs";
-import { SignJWT, exportJWK, generateKeyPair, importJWK, jwtVerify } from "jose";
-import type { KeyLike, JWK } from "jose";
+﻿import { createPublicKey, type KeyObject } from "node:crypto";
+import { SignJWT, generateKeyPair, jwtVerify } from "jose";
+import type { JWK } from "jose";
 import { env } from "../env.js";
 import { ApiError, unauthorized } from "../errors.js";
 import { randomToken } from "../util.js";
+import { derivePublicJwk, importPrivateKeyFromBase64, type PublicJwk } from "./env-key.js";
 
 /**
  * RS256 JWT signing per TRD 2.6: 15-minute access tokens with claims
  * { sub, org, role, plan, scope, jti }, plus 30-day refresh tokens.
- * The keypair persists under .data/keys so restarts don't invalidate sessions.
+ * The private key comes from JWT_PRIVATE_KEY_B64 (base64 of a PKCS8 PEM, see
+ * scripts/gen-keys.mjs). Production refuses to start without it; elsewhere an
+ * ephemeral in-memory key is generated. No key material is ever read from or
+ * written to disk.
  */
 
-let privateKey: KeyLike | Uint8Array | null = null;
-let publicKey: KeyLike | Uint8Array | null = null;
+let privateKey: KeyObject | null = null;
+let publicKey: KeyObject | null = null;
+let publicJwk: PublicJwk | null = null;
 let kid = "";
 
 interface AccessClaims {
@@ -33,36 +38,32 @@ interface RefreshClaims {
 }
 
 async function ensureKeys(): Promise<void> {
-  if (privateKey && publicKey) return;
-  const dir = env.dataDir;
-  const keyFile = `${dir}jwt-keys.json`;
-  if (existsSync(keyFile)) {
-    try {
-      const stored = JSON.parse(readFileSync(keyFile, "utf8")) as { kid: string; priv: JWK; pub: JWK };
-      kid = stored.kid;
-      privateKey = (await importJWK(stored.priv, "RS256")) as KeyLike;
-      publicKey = (await importJWK(stored.pub, "RS256")) as KeyLike;
-      return;
-    } catch {
-      // fall through and regenerate
-    }
+  if (privateKey && publicKey && publicJwk) return;
+  const fromEnv = env.jwtPrivateKeyB64;
+  if (fromEnv) {
+    // Throws a sanitized error (never includes key material) when invalid.
+    privateKey = await importPrivateKeyFromBase64(fromEnv);
+  } else if (env.nodeEnv === "production") {
+    throw new Error(
+      "JWT_PRIVATE_KEY_B64 is required in production (base64 of a PKCS8 PEM; generate one with scripts/gen-keys.mjs)",
+    );
+  } else {
+    const generated = await generateKeyPair("RS256", { modulusLength: 2048 });
+    privateKey = generated.privateKey as KeyObject;
   }
-  mkdirSync(dir, { recursive: true });
-  const { publicKey: pub, privateKey: priv } = await generateKeyPair("RS256", { modulusLength: 2048 });
-  publicKey = pub as KeyLike;
-  privateKey = priv as KeyLike;
-  kid = randomToken(8);
-  writeFileSync(
-    keyFile,
-    JSON.stringify({ kid, priv: await exportJWK(priv), pub: await exportJWK(pub) }),
-    { mode: 0o600 },
-  );
+  publicKey = createPublicKey(privateKey);
+  publicJwk = await derivePublicJwk(privateKey);
+  kid = publicJwk.kid;
+}
+
+/** Fail-fast boot check: loads (or generates, outside production) the signing key. */
+export async function assertAuthKeyConfig(): Promise<void> {
+  await ensureKeys();
 }
 
 export async function getJwks(): Promise<{ keys: JWK[] }> {
   await ensureKeys();
-  const jwk = (await exportJWK(publicKey as KeyLike)) as JWK;
-  return { keys: [{ ...jwk, kid, alg: "RS256", use: "sig" }] };
+  return { keys: [{ ...(publicJwk as PublicJwk) }] };
 }
 
 export async function signAccessToken(claims: Omit<AccessClaims, "typ" | "jti">): Promise<{ token: string; jti: string }> {
@@ -74,7 +75,7 @@ export async function signAccessToken(claims: Omit<AccessClaims, "typ" | "jti">)
     .setIssuer("specforge")
     .setAudience("specforge-api")
     .setExpirationTime(`${env.accessTokenTtlSec}s`)
-    .sign(privateKey as KeyLike);
+    .sign(privateKey!);
   return { token, jti };
 }
 
@@ -86,13 +87,13 @@ export async function signRefreshToken(userId: string, orgId: string): Promise<s
     .setIssuer("specforge")
     .setAudience("specforge-api")
     .setExpirationTime(`${env.refreshTokenTtlSec}s`)
-    .sign(privateKey as KeyLike);
+    .sign(privateKey!);
 }
 
 export async function verifyAccessToken(token: string): Promise<AccessClaims> {
   await ensureKeys();
   try {
-    const { payload } = await jwtVerify(token, publicKey as KeyLike, {
+    const { payload } = await jwtVerify(token, publicKey!, {
       issuer: "specforge",
       audience: "specforge-api",
     });
@@ -110,7 +111,7 @@ export async function verifyAccessToken(token: string): Promise<AccessClaims> {
 export async function verifyRefreshToken(token: string): Promise<RefreshClaims> {
   await ensureKeys();
   try {
-    const { payload } = await jwtVerify(token, publicKey as KeyLike, {
+    const { payload } = await jwtVerify(token, publicKey!, {
       issuer: "specforge",
       audience: "specforge-api",
     });

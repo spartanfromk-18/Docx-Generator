@@ -14,6 +14,7 @@ import { env } from "./env.js";
 import { createRepo } from "./db/repo.js";
 import { registerErrorHandling } from "./errors.js";
 import { makeGuards } from "./auth/guards.js";
+import { assertAuthKeyConfig } from "./auth/keys.js";
 import { RateLimiter, makeRateLimitHooks } from "./middleware/rateLimit.js";
 import { registerIdempotency } from "./middleware/idempotency.js";
 import { LLMGateway } from "./llm/gateway.js";
@@ -52,6 +53,9 @@ export async function createApp(): Promise<AppDeps> {
   // requires PAYMENT_PROVIDER + its webhook secret; mock/test adapters refused in production).
   const billing = resolveBillingConfig(process.env);
   assertBillingConfig(env.nodeEnv, billing);
+
+  // Fail fast in production when JWT_PRIVATE_KEY_B64 is absent/invalid.
+  await assertAuthKeyConfig();
 
   const app = Fastify({
     logger: false,
