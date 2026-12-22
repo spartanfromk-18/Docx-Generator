@@ -38,6 +38,9 @@ services:
       DB_ROLE_PASSWORD_API: app_api_dev
       DB_ROLE_PASSWORD_SYSTEM: app_system_dev
       JWT_SECRET: dev-only-change-me
+      # Production-shaped image runs with NODE_ENV=production and refuses to boot
+      # without an RS256 key. Generate one with: node scripts/gen-keys.mjs
+      JWT_PRIVATE_KEY_B64: ${JWT_PRIVATE_KEY_B64:?Set JWT_PRIVATE_KEY_B64 first (generate: node scripts/gen-keys.mjs)}
       LLM_PROVIDER_ORDER: mock
       SPECFORGE_MOCK_SPEED: "1"
       CORS_ORIGIN: http://localhost:5173

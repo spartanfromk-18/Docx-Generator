@@ -71,19 +71,21 @@ jobs:
           specforge:test node scripts/migrate.mjs
 
       - name: Start API against CI Postgres
-        run: >-
-          docker run --detach --name specforge-api --network host
-          --env USE_MEMORY_DB=false
-          --env DATABASE_URL="$DATABASE_URL"
-          --env MIGRATION_DATABASE_URL="$MIGRATION_DATABASE_URL"
-          --env DB_ROLE_PASSWORD_API="$DB_ROLE_PASSWORD_API"
-          --env DB_ROLE_PASSWORD_SYSTEM="$DB_ROLE_PASSWORD_SYSTEM"
-          --env JWT_SECRET="$JWT_SECRET"
-          --env LLM_PROVIDER_ORDER="$LLM_PROVIDER_ORDER"
-          --env SPECFORGE_MOCK_SPEED="$SPECFORGE_MOCK_SPEED"
-          --env CORS_ORIGIN="$CORS_ORIGIN"
-          --env BILLING_ENABLED="$BILLING_ENABLED"
-          specforge:test
+        run: |
+          export JWT_PRIVATE_KEY_B64="$(node scripts/gen-keys.mjs | sed 's/^JWT_PRIVATE_KEY_B64=//')"
+          docker run --detach --name specforge-api --network host \
+            --env USE_MEMORY_DB=false \
+            --env DATABASE_URL="$DATABASE_URL" \
+            --env MIGRATION_DATABASE_URL="$MIGRATION_DATABASE_URL" \
+            --env DB_ROLE_PASSWORD_API="$DB_ROLE_PASSWORD_API" \
+            --env DB_ROLE_PASSWORD_SYSTEM="$DB_ROLE_PASSWORD_SYSTEM" \
+            --env JWT_SECRET="$JWT_SECRET" \
+            --env JWT_PRIVATE_KEY_B64="$JWT_PRIVATE_KEY_B64" \
+            --env LLM_PROVIDER_ORDER="$LLM_PROVIDER_ORDER" \
+            --env SPECFORGE_MOCK_SPEED="$SPECFORGE_MOCK_SPEED" \
+            --env CORS_ORIGIN="$CORS_ORIGIN" \
+            --env BILLING_ENABLED="$BILLING_ENABLED" \
+            specforge:test
 
       - name: Check deep health endpoint
         run: |

@@ -27,10 +27,13 @@ Seeded demo data (org **specforge-demo**, user **demo@specforge.dev**, a complet
 ## Production-shaped run (Docker + PostgreSQL 16 + pgvector)
 
 ```bash
+export JWT_PRIVATE_KEY_B64=$(node scripts/gen-keys.mjs | cut -d= -f2-)
 docker compose up --build -d
 # web  -> http://localhost:5173
 # api  -> http://localhost:8787/v1/health/deep
 ```
+
+The image runs with `NODE_ENV=production` and refuses to boot without `JWT_PRIVATE_KEY_B64`; the command above generates a throwaway local key. Generate a real one the same way and store it in your host's secret store for any shared environment.
 
 `scripts/init_db.sql` (the exact DDL from the spec: 24 tables, hash/range partitioning, RLS, grants) is applied automatically on first boot. The API connects as the `app_api` / `app_system` roles and sets `SET LOCAL app.org_id` per transaction, so Postgres row-level security enforces tenant isolation independently of application code.
 
@@ -46,6 +49,7 @@ Copy `.env.example` → `.env`. Highlights:
 | `NVIDIA_API_KEY` / `NIM_MODEL` | empty | NVIDIA NIM via `https://integrate.api.nvidia.com/v1` (staging only unless `LLM_ALLOW_NIM_FREE_TIER=1`) |
 | `SPECFORGE_MOCK_SPEED` | `1` | Streaming pace multiplier (0 = instant) |
 | `SPECFORGE_FAULTS` | empty | `provider_outage` demos the `paused_provider` circuit-breaker state |
+| `JWT_PRIVATE_KEY_B64` | _(required in production)_ | Base64 of the RS256 PKCS8 PEM used to sign access/refresh tokens. Create with `node scripts/gen-keys.mjs`. In production the API refuses to boot without it; outside production an ephemeral in-memory key is generated. Never written to disk. |
 | `BILLING_ENABLED` | `false` | Payments are deferred. While `false`: no payment secrets required, purchase UI hidden ("billing coming soon"), 3 free credits work. When `true` the server refuses to boot without `PAYMENT_PROVIDER` + `PAYMENT_WEBHOOK_SECRET` |
 | `PAYMENT_PROVIDER` / `PAYMENT_WEBHOOK_SECRET` | empty | Provider adapter name + webhook HMAC secret. Only `mock`/`test` exist today (refused in production); credits are granted only from verified webhooks |
 | `MAX_USERS` | `0` (unlimited) | Stops new sign-ups once this many users exist (free-beta cap); existing users still log in |
