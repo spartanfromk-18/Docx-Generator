@@ -3,8 +3,8 @@
  * (base64 of a PKCS8 PEM, as produced by scripts/gen-keys.mjs).
  * Error messages never include the value or any key material.
  */
-import type { KeyObject } from "node:crypto";
-import { importPKCS8 } from "jose";
+import { createPublicKey, type KeyObject } from "node:crypto";
+import { calculateJwkThumbprint, exportJWK, exportSPKI, importPKCS8, importSPKI } from "jose";
 import { decodeCanonicalBase64 } from "./base64.js";
 
 const PEM_BODY_LINE_RE = /^[A-Za-z0-9+/]+={0,2}$/;
@@ -43,4 +43,27 @@ export async function importPrivateKeyFromBase64(b64: string): Promise<KeyObject
     throw new Error("JWT_PRIVATE_KEY_B64 must contain an RSA private key");
   }
   return key as KeyObject;
+}
+
+export interface PublicJwk {
+  kty: "RSA";
+  n: string;
+  e: string;
+  kid: string;
+  alg: "RS256";
+  use: "sig";
+}
+
+/**
+ * Derive the public JWK strictly in memory. The private key never leaves this
+ * process and is never exported as a JWK; kid is the RFC 7638 thumbprint of
+ * the public JWK, stable for a given environment key.
+ */
+export async function derivePublicJwk(privateKey: KeyObject): Promise<PublicJwk> {
+  const publicKey = createPublicKey(privateKey);
+  const spki = await exportSPKI(publicKey);
+  const imported = await importSPKI(spki, "RS256");
+  const jwk = await exportJWK(imported);
+  const kid = await calculateJwkThumbprint(jwk, "sha256");
+  return { kty: "RSA", n: jwk.n as string, e: jwk.e as string, kid, alg: "RS256", use: "sig" };
 }

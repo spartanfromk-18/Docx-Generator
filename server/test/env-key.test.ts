@@ -1,7 +1,8 @@
 import { describe, it } from "node:test";
 import assert from "node:assert/strict";
 import { generateKeyPairSync, generateKeyPairSync as genEc, createPublicKey } from "node:crypto";
-import { importPrivateKeyFromBase64 } from "../src/auth/env-key.js";
+import { calculateJwkThumbprint, importJWK } from "jose";
+import { derivePublicJwk, importPrivateKeyFromBase64 } from "../src/auth/env-key.js";
 
 const { privateKey: rsaPem } = generateKeyPairSync("rsa", {
   modulusLength: 2048,
@@ -59,5 +60,35 @@ describe("importPrivateKeyFromBase64", () => {
     const fake = "-----BEGIN PRIVATE KEY-----\nQUI=\n-----END PRIVATE KEY-----\n";
     const b64 = Buffer.from(fake, "utf8").toString("base64");
     await assert.rejects(importPrivateKeyFromBase64(b64), /valid PKCS8/);
+  });
+});
+
+describe("derivePublicJwk", () => {
+  it("exposes public fields only, never private JWK members", async () => {
+    const key = await importPrivateKeyFromBase64(VALID_B64);
+    const jwk = await derivePublicJwk(key);
+    assert.deepEqual(Object.keys(jwk).sort(), ["alg", "e", "kid", "kty", "n", "use"]);
+    for (const priv of ["d", "p", "q", "dp", "dq", "qi", "oth"]) {
+      assert.equal(priv in jwk, false, `private member ${priv} must not be present`);
+    }
+    assert.equal(jwk.kty, "RSA");
+    assert.equal(jwk.alg, "RS256");
+    assert.equal(jwk.use, "sig");
+  });
+
+  it("produces a stable kid equal to the RFC 7638 thumbprint of the public JWK", async () => {
+    const key = await importPrivateKeyFromBase64(VALID_B64);
+    const first = await derivePublicJwk(key);
+    const second = await derivePublicJwk(key);
+    assert.equal(first.kid, second.kid);
+    const expected = await calculateJwkThumbprint({ kty: "RSA", n: first.n, e: first.e }, "sha256");
+    assert.equal(first.kid, expected);
+  });
+
+  it("derived JWK imports cleanly and contains only public parameters", async () => {
+    const key = await importPrivateKeyFromBase64(VALID_B64);
+    const jwk = await derivePublicJwk(key);
+    const imported = await importJWK(jwk, "RS256");
+    assert.ok(imported);
   });
 });
