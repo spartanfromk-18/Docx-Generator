@@ -23,6 +23,7 @@
     "docker:up": "docker compose up --build -d",
     "docker:down": "docker compose down",
     "nim:models": "npm run nim:models --workspace server",
-    "db:migrate": "node scripts/migrate.mjs"
+    "db:migrate": "node scripts/migrate.mjs",
+    "db:roles": "node scripts/db-roles.mjs"
   }
 }

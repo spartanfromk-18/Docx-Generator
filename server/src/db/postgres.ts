@@ -56,68 +56,58 @@ export class PostgresRepo implements Repo {
   }
 
   private async bootstrap(): Promise<void> {
-    // 1) Bootstrap as the superuser from DATABASE_URL: ensure schema + role logins.
-    const admin = new Pool({ connectionString: env.databaseUrl, max: 2 });
-    try {
-      const adminClient = await admin.connect();
-      try {
-        const schemaPath = env.dataDir.endsWith(".data") ? join(env.dataDir, "..", "..", "scripts", "init_db.sql") : "scripts/init_db.sql";
-        const existing = await adminClient.query("SELECT to_regclass('public.organizations') AS t");
-        if (!existing.rows[0]?.t) {
-          const candidates = [schemaPath, "scripts/init_db.sql", "../scripts/init_db.sql", "/opt/specforge/init_db.sql"];
-          const file = candidates.find((c) => existsSync(c));
-          if (!file) throw new Error("init_db.sql not found");
-          const ddl = readFileSync(file, "utf8");
-          await adminClient.query(ddl);
-          console.log("[db] applied scripts/init_db.sql");
-        }
-        // Partition maintenance, idempotent on every boot: the DDL pre-creates a fixed
-        // window, but inserts with created_at = now() fail with "no partition found"
-        // once that window ends (outbox daily partitions run out after 14 days). A cron
-        // normally does this in production; doing it here keeps the app self-healing.
-        await adminClient.query(`
-          SELECT create_range_partitions('crawl_pages',  date_trunc('month', now())::date, 13, interval '1 month', 'YYYY_MM');
-          SELECT create_range_partitions('usage_ledger', date_trunc('month', now())::date, 13, interval '1 month', 'YYYY_MM');
-          SELECT create_range_partitions('audit_logs',   date_trunc('month', now())::date, 13, interval '1 month', 'YYYY_MM');
-          SELECT create_range_partitions('outbox_events', now()::date, 15, interval '1 day', 'YYYY_MM_DD');
-        `);
-        // Dev bootstrap: give the spec roles logins (production provisions secrets instead).
-        await adminClient.query(`ALTER ROLE app_api LOGIN PASSWORD '${env.dbRolePasswordApi.replace(/'/g, "")}'`);
-        await adminClient.query(`ALTER ROLE app_system LOGIN PASSWORD '${env.dbRolePasswordSystem.replace(/'/g, "")}'`);
-        await adminClient.query("GRANT CONNECT ON DATABASE current_database() TO app_api, app_system").catch(() => {});
-      } finally {
-        adminClient.release();
-      }
-    } finally {
-      await admin.end().catch(() => {});
-    }
+    // No privileged connection anywhere in this class. The schema and role logins
+    // are provisioned exclusively by `npm run db:migrate` + `npm run db:roles`;
+    // the server only ever connects as app_api / app_system.
+    const apiConn = runtimePoolConfig(env, "app_api");
+    const systemConn = runtimePoolConfig(env, "app_system");
+    // Log the safe description (host/port/db/user/sslmode) — never the password.
+    console.log(`[db] api pool: ${apiConn.safeDescription}`);
+    console.log(`[db] system pool: ${systemConn.safeDescription}`);
+    this.apiPool = new Pool(apiConn.config);
+    this.systemPool = new Pool(systemConn.config);
 
-    // 2) App pools per TRD 2.3 connection budget (5 per API pod / small system pool).
-    const url = new URL(env.databaseUrl);
-    const dbName = url.pathname.replace(/^\//, "");
-    this.apiPool = new Pool({
-      user: "app_api",
-      password: env.dbRolePasswordApi,
-      host: url.hostname,
-      port: Number(url.port || 5432),
-      database: dbName,
-      max: 5,
-      idleTimeoutMillis: 30_000,
-      connectionTimeoutMillis: 5_000,
-    });
-    this.systemPool = new Pool({
-      user: "app_system",
-      password: env.dbRolePasswordSystem,
-      host: url.hostname,
-      port: Number(url.port || 5432),
-      database: dbName,
-      max: 3,
-      idleTimeoutMillis: 30_000,
-      connectionTimeoutMillis: 5_000,
-    });
+    // Startup self-check: refuse to boot in production (and warn loudly otherwise)
+    // if a runtime connection is a superuser, has BYPASSRLS, or can create
+    // tables in the public schema.
+    await this.assertRuntimeRoleSafety();
+
+    // Partition maintenance: run now and every 24h; a failure is loud but never fatal.
+    await this.maintainPartitionsBestEffort();
+    this.partitionTimer = setInterval(() => { void this.maintainPartitionsBestEffort(); }, 24 * 60 * 60 * 1000);
+    this.partitionTimer.unref();
+  }
+
+  private async assertRuntimeRoleSafety(): Promise<void> {
+    const pools: [string, Pool][] = [["app_api", this.apiPool], ["app_system", this.systemPool]];
+    for (const [label, pool] of pools) {
+      const r = await pool.query(
+        "SELECT rolsuper, rolbypassrls, has_schema_privilege(current_user, 'public', 'CREATE') AS can_create_public FROM pg_roles WHERE rolname = current_user",
+      );
+      const row = r.rows[0] as { rolsuper?: boolean; rolbypassrls?: boolean; can_create_public?: boolean };
+      const problems: string[] = [];
+      if (row?.rolsuper) problems.push("superuser");
+      if (row?.rolbypassrls) problems.push("BYPASSRLS");
+      if (row?.can_create_public) problems.push("CREATE on schema public");
+      if (problems.length > 0) {
+        const message = `[db] ${label} pool has disallowed runtime attributes: ${problems.join(", ")}`;
+        if (env.nodeEnv === "production") throw new Error(message);
+        console.error(`[db] WARNING: ${message}`);
+      }
+    }
+  }
+
+  private async maintainPartitionsBestEffort(): Promise<void> {
+    try {
+      await this.systemPool.query("SELECT public.maintain_partitions()");
+    } catch (err) {
+      // Loud but non-fatal: partitions fall behind only when maintenance is skipped.
+      console.error(`[db] maintain_partitions failed (run npm run db:migrate to catch up): ${err instanceof Error ? err.message : String(err)}`);
+    }
   }
 
   async close(): Promise<void> {
+    if (this.partitionTimer) clearInterval(this.partitionTimer);
     await this.apiPool.end().catch(() => {});
     await this.systemPool.end().catch(() => {});
   }
