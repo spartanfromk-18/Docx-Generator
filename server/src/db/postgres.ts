@@ -1,7 +1,6 @@
-import { existsSync, readFileSync } from "node:fs";
-import { join } from "node:path";
 import { Pool, types, type QueryResult, type QueryResultRow } from "pg";
 import { env } from "../env.js";
+import { runtimePoolConfig } from "./connection.js";
 import { nowIso, uuidv7 } from "../util.js";
 import { InsufficientCredits, type CreateVersionOutcome, type NewVersionResult, type Repo } from "./repo.js";
 import type { CrawlPageRowLite } from "./repo.js";
@@ -22,10 +21,12 @@ types.setTypeParser(20, (val: string | null) => (val === null ? null : Number(va
 type Q = (sql: string, params?: unknown[]) => Promise<QueryResult>;
 
 /**
- * PostgreSQL repository. Connects as the least-privileged roles from the spec
+ * PostgreSQL repository. Connects only as the least-privileged roles from the
  * schema: app_api (tenant ops, RLS enforced with SET LOCAL app.org_id) and
- * app_system (bootstrap/identity operations, BYPASSRLS) — TRD 2.6 defence in
- * depth. scripts/init_db.sql is applied on first boot if the schema is absent.
+ * app_system (identity/worker operations, per-table RLS policies). The schema
+ * is applied exclusively by migrations (npm run db:migrate); the server never
+ * connects as a privileged role, and refuses to boot in production if a runtime
+ * connection has superuser or BYPASSRLS attributes.
  */
 
 /**
@@ -46,6 +47,7 @@ export class PostgresRepo implements Repo {
   readonly kind = "postgres" as const;
   private apiPool!: Pool;
   private systemPool!: Pool;
+  private partitionTimer: NodeJS.Timeout | null = null;
 
   static async create(): Promise<PostgresRepo> {
     const repo = new PostgresRepo();
