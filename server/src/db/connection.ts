@@ -79,11 +79,11 @@ export function runtimePoolConfig(env: RuntimeDbEnv, role: DbRole): RuntimeConne
     }
   }
   const sslmode = url.searchParams.get("sslmode");
-  const caRequested = Boolean(env.databaseSslCa?.trim());
-  if (caRequested && (sslmode ?? "").toLowerCase() === "disable") {
+  const caValue = env.databaseSslCa?.trim();
+  if (caValue && (sslmode ?? "").toLowerCase() === "disable") {
     throw new Error("DATABASE_SSL_CA is set but DATABASE_URL selects sslmode=disable");
   }
-  const ca = caRequested ? loadCa(env.databaseSslCa) : undefined;
+  const ca = caValue ? loadCa(caValue) : undefined;
   const ssl = sslOptions(sslmode, url.hostname, ca);
   if (env.nodeEnv === "production" && (ssl === undefined || ssl === false)) {
     throw new Error("NODE_ENV=production requires TLS in DATABASE_URL (set sslmode=require at minimum)");
