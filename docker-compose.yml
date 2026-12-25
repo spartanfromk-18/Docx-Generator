@@ -1,6 +1,7 @@
 # SpecForge — production-shaped local stack.
-# db      : PostgreSQL 16 with pgvector (required by scripts/init_db.sql)
-# server  : Fastify API + pipeline workers (applies the schema on first boot)
+# db      : PostgreSQL 16 with pgvector
+# migrate : applies migrations + role logins once, then exits
+# server  : Fastify API + pipeline workers (connects as app_api/app_system only)
 # web     : React SPA served by vite preview
 #
 #   docker compose up --build -d
@@ -17,7 +18,6 @@ services:
       POSTGRES_DB: specforge
     volumes:
       - db_data:/var/lib/postgresql/data
-      - ./scripts/init_db.sql:/docker-entrypoint-initdb.d/01_init.sql:ro
     healthcheck:
       test: ["CMD-SHELL", "pg_isready -U specforge -d specforge"]
       interval: 5s
@@ -26,17 +26,31 @@ services:
     ports:
       - "5432:5432"
 
-  server:
-    build: ./server
+  migrate:
+    build: .
     depends_on:
       db:
         condition: service_healthy
     environment:
+      MIGRATION_DATABASE_URL: postgresql://specforge:specforge_pwd@db:5432/specforge
+      # 16+ chars so the production-shaped runtime guards accept them locally.
+      DB_ROLE_PASSWORD_API: local_dev_api_password
+      DB_ROLE_PASSWORD_SYSTEM: local_dev_system_password
+    command: sh -c "node scripts/migrate.mjs && node scripts/db-roles.mjs"
+
+  server:
+    build: .
+    depends_on:
+      db:
+        condition: service_healthy
+      migrate:
+        condition: service_completed_successfully
+    environment:
       PORT: "8787"
       USE_MEMORY_DB: "false"
       DATABASE_URL: postgresql://specforge:specforge_pwd@db:5432/specforge
-      DB_ROLE_PASSWORD_API: app_api_dev
-      DB_ROLE_PASSWORD_SYSTEM: app_system_dev
+      DB_ROLE_PASSWORD_API: local_dev_api_password
+      DB_ROLE_PASSWORD_SYSTEM: local_dev_system_password
       JWT_SECRET: dev-only-change-me
       # Production-shaped image runs with NODE_ENV=production and refuses to boot
       # without an RS256 key. Generate one with: node scripts/gen-keys.mjs

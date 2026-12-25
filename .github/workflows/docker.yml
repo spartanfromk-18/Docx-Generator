@@ -70,10 +70,19 @@ jobs:
           --env MIGRATION_DATABASE_URL="$MIGRATION_DATABASE_URL"
           specforge:test node scripts/migrate.mjs
 
+      - name: Apply runtime role logins with the image runner
+        run: >-
+          docker run --rm --network host
+          --env MIGRATION_DATABASE_URL="$MIGRATION_DATABASE_URL"
+          --env DB_ROLE_PASSWORD_API="$DB_ROLE_PASSWORD_API"
+          --env DB_ROLE_PASSWORD_SYSTEM="$DB_ROLE_PASSWORD_SYSTEM"
+          specforge:test node scripts/db-roles.mjs
+
       - name: Start API against CI Postgres
         run: |
           export JWT_PRIVATE_KEY_B64="$(node scripts/gen-keys.mjs | sed 's/^JWT_PRIVATE_KEY_B64=//')"
           docker run --detach --name specforge-api --network host \
+            --env NODE_ENV=staging \
             --env USE_MEMORY_DB=false \
             --env DATABASE_URL="$DATABASE_URL" \
             --env MIGRATION_DATABASE_URL="$MIGRATION_DATABASE_URL" \
