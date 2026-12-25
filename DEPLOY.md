@@ -23,13 +23,29 @@ GitHub and Google sign-in use the authorization-code flow with PKCE. The OAuth *
 
 ## Deployment order
 
-1. Provision or verify Postgres, the `app_api`/`app_system` roles, and their passwords.
-2. Apply migrations once with the session pooler.
-3. Deploy and start one API container.
+1. Provision or verify Postgres (the `app_api`/`app_system` roles are created by the migrations; only their logins and passwords are provisioned by the operator, in step 2).
+2. Apply migrations once with the session pooler, then set the role logins:
+   ```bash
+   npm run db:migrate    # applies migrations/*.sql with MIGRATION_DATABASE_URL
+   npm run db:roles      # LOGIN + passwords for app_api/app_system (never in SQL)
+   ```
+   Re-run both after every schema or password change; both are idempotent.
+3. Deploy and start one API container. The API never connects as a privileged role: it only ever connects as `app_api` and `app_system`, and refuses to boot in production if a runtime connection is a superuser, has BYPASSRLS, or can create tables in `public`.
 4. Verify `/v1/health/deep` returns HTTP 200.
 5. Deploy the web app with `VITE_API_URL` set to the public API origin.
 
 Never put a password, API key, JWT key, or database URL directly in this document or in source control.
+
+## Database roles, passwords and TLS
+
+- The server derives its runtime logins from `DATABASE_URL`: a Supabase user like `postgres.<project-ref>` becomes `app_api.<project-ref>` / `app_system.<project-ref>`; a plain local user keeps the bare role names. Passwords come only from `DB_ROLE_PASSWORD_API` / `DB_ROLE_PASSWORD_SYSTEM`. Nothing prints passwords or full connection strings.
+- `npm run db:roles` sets the passwords and verifies each login works; rotation is just "change the env value and re-run it". Passwords shorter than 16 characters are rejected; CI/local may opt in explicitly with `ALLOW_SHORT_DB_ROLE_PASSWORDS=1` (ignored in production).
+- TLS: `sslmode` is carried from `DATABASE_URL` into the pg pool config. Production refuses to boot without TLS (`sslmode=require` at minimum, `verify-full` for certificate + hostname verification). `DATABASE_SSL_CA` optionally supplies the CA bundle (file path or PEM). Certificate verification is never disabled as a shortcut.
+
+## Migration policy
+
+- Until the first production deployment, the existing migration files may still be edited (nothing outside this repository has applied them yet).
+- **From the first real deployment, migrations are append-only**: never edit, reorder or delete an applied file; add the next numbered file instead. The runner refuses a changed file by checksum.
 
 ## Environment variables
 
@@ -73,6 +89,7 @@ Never put a password, API key, JWT key, or database URL directly in this documen
 
 ```bash
 MIGRATION_DATABASE_URL="$MIGRATION_DATABASE_URL" npm run db:migrate
+MIGRATION_DATABASE_URL="$MIGRATION_DATABASE_URL" DB_ROLE_PASSWORD_API=... DB_ROLE_PASSWORD_SYSTEM=... npm run db:roles
 ```
 
 The URL is read from the host secret store/environment. Do not paste it into shell history, logs, or CI output.
@@ -139,7 +156,9 @@ For a production restore, stop writes, restore to a new database, validate it, p
 
 ## Release checklist
 
-- Migration applied through the session pooler.
+- Migration applied through the session pooler (`npm run db:migrate`).
+- Role logins applied (`npm run db:roles`) with 16+ character passwords.
+- `DATABASE_URL` includes `sslmode` (production must enforce TLS).
 - API image starts as the non-root `node` user.
 - `/v1/health/deep` returns HTTP 200 and reports `database.ok=true`.
 - Web `VITE_API_URL` points to the deployed API.
