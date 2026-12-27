@@ -145,6 +145,15 @@ describe("runtime database roles", { skip: requiresMigrations ? "requires MIGRAT
     for (const row of tables.rows) {
       const name = String(row.relname);
       checked += 1;
+      if (name === "schema_migrations") {
+        // Runner bookkeeping, not tenant data: no RLS needed, but the runtime roles must have no access at all.
+        for (const role of ["app_api", "app_system"]) {
+          const priv = await admin.query(
+            "SELECT has_table_privilege($1, 'public.schema_migrations', 'SELECT,INSERT,UPDATE,DELETE') AS p", [role]);
+          assert.equal(priv.rows[0].p, false, `${role} must have no privileges on schema_migrations`);
+        }
+        continue;
+      }
       assert.equal(row.relrowsecurity, true, `${name} must have RLS enabled`);
       if (name in EXEMPT_TABLES) {
         assert.equal(withPolicy.has(name), false, `${name} is exempt and must not carry an app_system policy`);
@@ -230,9 +239,9 @@ describe("runtime database roles", { skip: requiresMigrations ? "requires MIGRAT
       assert.ok(!rotated.stdout.includes(rotatedApi) && !rotated.stderr.includes(rotatedApi), "db:roles must not print the API password");
       assert.ok(!rotated.stdout.includes(rotatedSystem) && !rotated.stderr.includes(rotatedSystem), "db:roles must not print the system password");
 
-      assert.equal(await login(url, "app_api", rotatedApi), true, "new API password must work");
-      assert.equal(await login(url, "app_system", rotatedSystem), true, "new system password must work");
-      assert.equal(await login(url, "app_api", originalApi), false, "old API password must stop working after rotation");
+      assert.equal(await login("app_api", rotatedApi), true, "new API password must work");
+      assert.equal(await login("app_system", rotatedSystem), true, "new system password must work");
+      assert.equal(await login("app_api", originalApi), false, "old API password must stop working after rotation");
     } finally {
       const restored = runScript(originalApi, originalSystem);
       assert.equal(restored.status, 0, `failed to restore role passwords: ${restored.stderr || restored.stdout}`);
