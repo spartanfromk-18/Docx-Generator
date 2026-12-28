@@ -73,7 +73,7 @@ jobs:
           IF NOT EXISTS (SELECT 1 FROM pg_extension WHERE extname = 'vector') THEN RAISE EXCEPTION 'pgvector missing'; END IF;
           IF NOT EXISTS (SELECT 1 FROM pg_policies WHERE tablename = 'projects' AND policyname = 'tenant_isolation') THEN RAISE EXCEPTION 'projects RLS policy missing'; END IF;
           IF NOT EXISTS (SELECT 1 FROM pg_class WHERE relname = 'projects' AND relrowsecurity AND relforcerowsecurity) THEN RAISE EXCEPTION 'projects FORCE RLS missing'; END IF;
-          IF (SELECT count(*) FROM pg_class WHERE relkind IN ('r','p') AND relispartition = false AND relnamespace = 'public'::regnamespace) < 24 THEN RAISE EXCEPTION 'expected at least 24 base tables (incl. partitioned parents) from migrations'; END IF;
+          IF NOT (SELECT array_agg(relname::text ORDER BY relname) FROM pg_class WHERE relkind IN ('r','p') AND relispartition = false AND relnamespace = 'public'::regnamespace) = ARRAY['api_keys','audit_logs','crawl_pages','credit_accounts','design_extractions','document_sections','document_versions','documents','exports','failed_jobs','generation_runs','idempotency_keys','memberships','organizations','outbox_events','projects','reference_sources','run_stages','schema_migrations','share_links','subscriptions','templates','usage_ledger','users','webhook_events']::text[] THEN RAISE EXCEPTION 'base table set mismatch: expected exactly the 24 base tables plus schema_migrations'; END IF;
           IF (SELECT count(*) FROM pg_class WHERE relispartition = true) < 16 THEN RAISE EXCEPTION 'expected hash/range partitions'; END IF;
           END \$\$;"
 
