@@ -233,6 +233,24 @@ describe("runtime database roles", { skip: requiresMigrations ? "requires MIGRAT
       return client.connect().then(() => client.query("SELECT 1").then(() => client.end().then(() => true), () => client.end().then(() => false)), () => false);
     };
 
+    // A3 only means something when the server actually checks passwords: with
+    // trust authentication every login succeeds and "old password stops working"
+    // can never hold (it fails as a confusing "true !== false"). Probe first.
+    const probe = new pg.Client({
+      host: url.hostname, port: Number(url.port || 5432),
+      database: decodeURIComponent(url.pathname.replace(/^\//, "")),
+      user: "app_api", password: "definitely-wrong-password",
+      connectionTimeoutMillis: 5000,
+    });
+    const trusted = await probe.connect().then(() => true, () => false);
+    await probe.end().catch(() => undefined);
+    assert.ok(!trusted,
+      "the server accepted a wrong password for app_api, so authentication is 'trust'. " +
+      "This test needs password checking for the runtime roles: edit pg_hba.conf so the lines " +
+      "for app_api and app_system use scram-sha-256 (for example " +
+      "'host <database> app_api 127.0.0.1/32 scram-sha-256'), reload PostgreSQL, then re-run " +
+      "db:roles and this suite.");
+
     try {
       const rotated = runScript(rotatedApi, rotatedSystem);
       assert.equal(rotated.status, 0, `db:roles failed: ${rotated.stderr || rotated.stdout}`);

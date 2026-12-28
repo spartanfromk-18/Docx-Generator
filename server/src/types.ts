@@ -1,4 +1,4 @@
-/** Domain types mirroring scripts/init_db.sql (camelCase application view of the rows). */
+/** Domain types mirroring migrations/0001.sql (camelCase application view of the rows). */
 
 export type Role = "owner" | "admin" | "editor" | "viewer";
 export type Plan = "free" | "pro" | "team" | "enterprise";
