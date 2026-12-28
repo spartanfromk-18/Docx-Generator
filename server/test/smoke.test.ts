@@ -36,9 +36,9 @@ async function json(path: string, init: RequestInit = {}): Promise<any> {
 
 function serverPort(): number {
   const addr = app.server.address();
-  if (typeof addr === "string") {
-    // Unix socket path — not expected here.
-    throw new Error(`Unexpected socket address: ${addr}`);
+  if (addr === null || typeof addr === "string") {
+    // Unix socket path or no listener — neither is expected here.
+    throw new Error(`Unexpected socket address: ${String(addr)}`);
   }
   return addr.port;
 }

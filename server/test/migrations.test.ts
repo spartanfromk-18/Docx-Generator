@@ -8,7 +8,9 @@ import pg from "pg";
 // @ts-expect-error -- the migration runner is an intentional plain-ESM operational script.
 import { runMigrations } from "../../scripts/migrate.mjs";
 
-const migrationUrl = process.env.MIGRATION_DATABASE_URL;
+// Empty string when unset: the suite is skipped in that case, so before()/after()
+// never run and no code path ever connects with an empty URL.
+const migrationUrl = process.env.MIGRATION_DATABASE_URL ?? "";
 const requiresMigrations = !migrationUrl;
 const repositoryMigrations = path.resolve(
   path.dirname(fileURLToPath(import.meta.url)),

@@ -10,7 +10,9 @@ import { runMigrations } from "../../scripts/migrate.mjs";
 // @ts-expect-error -- the db-roles script is an intentional plain-ESM operational script.
 import { roleLogin, verifyLogin } from "../../scripts/db-roles.mjs";
 
-const migrationUrl = process.env.MIGRATION_DATABASE_URL;
+// Empty string when unset: the suite is skipped in that case, so before()/after()
+// never run and no code path ever connects with an empty URL.
+const migrationUrl = process.env.MIGRATION_DATABASE_URL ?? "";
 const requiresMigrations = !migrationUrl;
 const repositoryMigrations = fileURLToPath(new URL("../../migrations", import.meta.url));
 const dbRolesScript = fileURLToPath(new URL("../../scripts/db-roles.mjs", import.meta.url));
@@ -174,7 +176,7 @@ describe("runtime database roles", { skip: requiresMigrations ? "requires MIGRAT
     const children = await admin.query(`
       SELECT c.relname FROM pg_class c JOIN pg_inherits i ON i.inhrelid = c.oid
        WHERE c.relkind = 'r' LIMIT 5`);
-    assert.ok(children.rowCount > 0);
+    assert.ok((children.rowCount ?? 0) > 0);
     for (const row of children.rows) {
       const name = String(row.relname);
       for (const role of ["app_api", "app_system"]) {

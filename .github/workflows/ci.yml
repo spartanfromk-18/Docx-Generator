@@ -64,6 +64,9 @@ jobs:
       - name: Typecheck server
         run: npm run typecheck --workspace server
 
+      - name: Typecheck server tests
+        run: npm run typecheck:tests --workspace server
+
       - name: Verify PostgreSQL schema and pgvector
         run: >-
           psql "$DATABASE_URL" --set=ON_ERROR_STOP=1

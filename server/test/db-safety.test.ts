@@ -62,7 +62,7 @@ describe("PostgreSQL database safety", { skip: requiresPostgres ? "requires USE_
   let shareB = "";
   let apiKeyB = "";
   let idemKeyB = "";
-  let settlement: Parameters<PostgresRepo["completeStageSucceeded"]>[4];
+  let settlement: Parameters<PostgresRepo["completeStageSucceeded"]>[5];
 
   before(async () => {
     admin = new Pool({ connectionString: env.databaseUrl });
