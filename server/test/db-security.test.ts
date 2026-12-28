@@ -7,6 +7,8 @@ import { env } from "../src/env.ts";
 import { PostgresRepo } from "../src/db/postgres.ts";
 // @ts-expect-error -- the migration runner is an intentional plain-ESM operational script.
 import { runMigrations } from "../../scripts/migrate.mjs";
+// @ts-expect-error -- the db-roles script is an intentional plain-ESM operational script.
+import { roleLogin, verifyLogin } from "../../scripts/db-roles.mjs";
 
 const migrationUrl = process.env.MIGRATION_DATABASE_URL;
 const requiresMigrations = !migrationUrl;
@@ -264,6 +266,12 @@ describe("runtime database roles", { skip: requiresMigrations ? "requires MIGRAT
       const restored = runScript(originalApi, originalSystem);
       assert.equal(restored.status, 0, `failed to restore role passwords: ${restored.stderr || restored.stdout}`);
     }
+  });
+
+  it("verifyLogin connects as the role itself, preserving the migration URL (A3b)", async () => {
+    const currentUser = await verifyLogin(migrationUrl, "app_api", env.dbRolePasswordApi);
+    assert.equal(currentUser, roleLogin(migrationUrl, "app_api"),
+      "verifyLogin must log in as the runtime role, not the migration user");
   });
 
   it("migrations and a PostgresRepo startup emit zero SQL errors (A7)", async () => {

@@ -1,6 +1,8 @@
 import { describe, it } from "node:test";
 import assert from "node:assert/strict";
 import { deriveRoleLogin, runtimePoolConfig, type RuntimeDbEnv } from "../src/db/connection.ts";
+// @ts-expect-error -- the db-roles script is an intentional plain-ESM operational script.
+import { roleLogin, verifyLoginConnectionString } from "../../scripts/db-roles.mjs";
 
 const baseEnv: RuntimeDbEnv = {
   databaseUrl: "postgresql://postgres@localhost:5432/specforge",
@@ -20,6 +22,41 @@ describe("deriveRoleLogin", () => {
   });
   it("only splits on the first dot", () => {
     assert.equal(deriveRoleLogin("u.a.b", "app_api"), "app_api.a.b");
+  });
+});
+
+describe("db:roles verifyLogin connection string", () => {
+  const poolerUrl =
+    "postgresql://postgres.abcdefghijklmnop@aws-0-eu-west-1.pooler.supabase.com:5432/postgres?sslmode=require";
+
+  it("swaps in the role login and password but preserves every URL option", () => {
+    const parsed = new URL(verifyLoginConnectionString(poolerUrl, "app_api", "role-pw"));
+    assert.equal(parsed.username, "app_api.abcdefghijklmnop");
+    assert.equal(parsed.password, "role-pw");
+    assert.equal(parsed.hostname, "aws-0-eu-west-1.pooler.supabase.com");
+    assert.equal(parsed.port, "5432");
+    assert.equal(parsed.pathname, "/postgres");
+    assert.equal(parsed.searchParams.get("sslmode"), "require", "sslmode must survive");
+  });
+
+  it("keeps extra options such as CA settings", () => {
+    const parsed = new URL(
+      verifyLoginConnectionString(
+        "postgresql://postgres.xyz@db.example.com:6543/db?sslmode=verify-full&sslrootcert=%2Fetc%2Fca.pem&options=project%3Dxyz",
+        "app_system",
+        "role-pw",
+      ),
+    );
+    assert.equal(parsed.username, "app_system.xyz");
+    assert.equal(parsed.searchParams.get("sslmode"), "verify-full");
+    assert.equal(parsed.searchParams.get("sslrootcert"), "/etc/ca.pem");
+    assert.equal(parsed.searchParams.get("options"), "project=xyz");
+  });
+
+  it("produces a plain role login for local URLs (same rule as deriveRoleLogin)", () => {
+    const parsed = new URL(verifyLoginConnectionString("postgresql://postgres@localhost:5432/db", "app_api", "pw"));
+    assert.equal(parsed.username, roleLogin("postgresql://postgres@localhost:5432/db", "app_api"));
+    assert.equal(parsed.username, "app_api");
   });
 });
 

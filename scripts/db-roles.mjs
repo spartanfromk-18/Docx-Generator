@@ -31,10 +31,25 @@ function passwordPolicyOk(label, password) {
 }
 
 /** Supabase pooler logins are `<role>.<project-ref>`; derive from the migration URL user. */
-function roleLogin(migrationUrl, role) {
+export function roleLogin(migrationUrl, role) {
   const user = decodeURIComponent(new URL(migrationUrl).username);
   const dot = user.indexOf(".");
   return dot === -1 ? role : `${role}.${user.slice(dot + 1)}`;
+}
+
+/**
+ * Verification config: a copy of the migration URL with the role login and the
+ * role password substituted. The whole connection string is passed to pg (never
+ * explicit user/password fields alongside it): pg gives the connection string
+ * precedence, so passing both would silently log in as the migration user, and
+ * rebuilding the config field-by-field would drop options like sslmode or CA
+ * settings carried in the URL.
+ */
+export function verifyLoginConnectionString(migrationUrl, role, password) {
+  const url = new URL(migrationUrl);
+  url.username = roleLogin(migrationUrl, role);
+  url.password = password;
+  return url.toString();
 }
 
 async function applyRole(client, role, password) {
@@ -54,20 +69,15 @@ async function applyRole(client, role, password) {
   }
 }
 
-async function verifyLogin(migrationUrl, role, password) {
-  const url = new URL(migrationUrl);
-  const login = roleLogin(migrationUrl, role);
+export async function verifyLogin(migrationUrl, role, password) {
   const client = new Client({
-    host: url.hostname,
-    port: Number(url.port || 5432),
-    database: decodeURIComponent(url.pathname.replace(/^\/+/, "")) || "postgres",
-    user: login,
-    password,
+    connectionString: verifyLoginConnectionString(migrationUrl, role, password),
     connectionTimeoutMillis: 5000,
   });
   try {
     await client.connect();
-    await client.query("SELECT 1");
+    const result = await client.query("SELECT current_user AS u");
+    return String(result.rows[0].u);
   } finally {
     await client.end().catch(() => undefined);
   }
@@ -88,8 +98,14 @@ export async function runDbRoles(options = {}) {
   try {
     for (const role of ["app_api", "app_system"]) {
       await applyRole(client, role, passwords[role]);
-      // Verify the login works with the new password (rotation check).
-      await verifyLogin(migrationUrl, role, passwords[role]);
+      // Verify the login works with the new password AND that it really is this
+      // role (a connection string that silently fell back to the migration user
+      // would otherwise pass every check above).
+      const login = roleLogin(migrationUrl, role);
+      const currentUser = await verifyLogin(migrationUrl, role, passwords[role]);
+      if (currentUser !== login) {
+        throw new Error(`verification connected as "${currentUser}" instead of "${login}"`);
+      }
       console.log(`[db-roles] ${role}: LOGIN enabled, password set and verified`);
     }
   } finally {
