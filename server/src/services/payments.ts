@@ -53,7 +53,7 @@ const webhookEnvelopeSchema = z.object({
   id: z.string().min(3).max(256),
   type: z.string().min(3).max(128),
   created: z.number().int().positive(),
-  data: z.object({ object: z.record(z.unknown()).optional() }).passthrough().optional(),
+  data: z.object({ object: z.record(z.string(), z.unknown()).optional() }).passthrough().optional(),
 });
 
 /** Signature scheme: header `t=<unix-seconds>,v1=<hex HMAC-SHA256 of `${t}.${rawBody}`>`. */
