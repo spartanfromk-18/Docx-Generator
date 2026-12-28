@@ -4,11 +4,17 @@ CREATE EXTENSION IF NOT EXISTS citext;
 CREATE EXTENSION IF NOT EXISTS pg_trgm;
 CREATE EXTENSION IF NOT EXISTS vector;
 
+-- Roles are created NOLOGIN with no privileges beyond what section 13 grants.
+-- Login and passwords are set separately by `npm run db:roles` (scripts/db-roles.mjs),
+-- never by this migration, so no password material lives in a .sql file.
+-- app_system is NOT a superuser and has NO BYPASSRLS: it reaches tenant rows only
+-- through the explicit per-table policies in section 12b.
 DO $$ BEGIN
   IF NOT EXISTS (SELECT 1 FROM pg_roles WHERE rolname = 'app_api')    THEN CREATE ROLE app_api    NOLOGIN; END IF;
-  IF NOT EXISTS (SELECT 1 FROM pg_roles WHERE rolname = 'app_worker') THEN CREATE ROLE app_worker NOLOGIN; END IF;
-  IF NOT EXISTS (SELECT 1 FROM pg_roles WHERE rolname = 'app_system') THEN CREATE ROLE app_system NOLOGIN BYPASSRLS; END IF;
+  IF NOT EXISTS (SELECT 1 FROM pg_roles WHERE rolname = 'app_system') THEN CREATE ROLE app_system NOLOGIN; END IF;
 END $$;
+ALTER ROLE app_api    NOSUPERUSER NOBYPASSRLS;
+ALTER ROLE app_system NOSUPERUSER NOBYPASSRLS;
 
 -- UUIDv7 (time-ordered). On PostgreSQL 18+ replace the body with: SELECT uuidv7();
 CREATE OR REPLACE FUNCTION uuid_v7() RETURNS uuid LANGUAGE plpgsql VOLATILE AS $$
@@ -34,7 +40,7 @@ BEGIN RAISE EXCEPTION '% is append-only (% blocked)', TG_TABLE_NAME, TG_OP; END 
 CREATE OR REPLACE FUNCTION create_hash_partitions(parent text, modulus int) RETURNS void LANGUAGE plpgsql AS $$
 BEGIN
   FOR i IN 0..modulus - 1 LOOP
-    EXECUTE format('CREATE TABLE IF NOT EXISTS %I PARTITION OF %I FOR VALUES WITH (MODULUS %s, REMAINDER %s)',
+    EXECUTE format('CREATE TABLE IF NOT EXISTS public.%I PARTITION OF public.%I FOR VALUES WITH (MODULUS %s, REMAINDER %s)',
                    parent || '_p' || lpad(i::text, 2, '0'), parent, modulus, i);
   END LOOP;
 END $$;
@@ -46,7 +52,7 @@ BEGIN
   FOR i IN 0..n - 1 LOOP
     s := (first_day + step * i)::date;
     e := (first_day + step * (i + 1))::date;
-    EXECUTE format('CREATE TABLE IF NOT EXISTS %I PARTITION OF %I FOR VALUES FROM (%L) TO (%L)',
+    EXECUTE format('CREATE TABLE IF NOT EXISTS public.%I PARTITION OF public.%I FOR VALUES FROM (%L) TO (%L)',
                    parent || '_' || to_char(s, suffix_fmt), parent, s, e);
   END LOOP;
 END $$;
@@ -556,12 +562,38 @@ SELECT create_hash_partitions('documents',        16);
 SELECT create_hash_partitions('document_versions',16);
 SELECT create_hash_partitions('document_sections',16);
 SELECT create_hash_partitions('idempotency_keys', 16);
--- Monthly range partitions: create 12 months ahead; a scheduled job (pg_partman or a cron Lambda) keeps 3+ months ahead
-SELECT create_range_partitions('crawl_pages',  date '2026-11-01', 12, interval '1 month', 'YYYY_MM');
-SELECT create_range_partitions('usage_ledger', date '2026-11-01', 12, interval '1 month', 'YYYY_MM');
-SELECT create_range_partitions('audit_logs',   date '2026-11-01', 12, interval '1 month', 'YYYY_MM');
--- Daily partitions for the outbox: create 14 days ahead
-SELECT create_range_partitions('outbox_events', date '2026-11-13', 14, interval '1 day', 'YYYY_MM_DD');
+-- ===== 10b. Range partition maintenance: default partitions as a safety net,
+--      62 days ahead for daily tables, 13 months ahead for monthly tables.
+CREATE TABLE IF NOT EXISTS public.crawl_pages_default  PARTITION OF crawl_pages  DEFAULT;
+CREATE TABLE IF NOT EXISTS public.usage_ledger_default PARTITION OF usage_ledger DEFAULT;
+CREATE TABLE IF NOT EXISTS public.audit_logs_default   PARTITION OF audit_logs   DEFAULT;
+CREATE TABLE IF NOT EXISTS public.outbox_events_default PARTITION OF outbox_events DEFAULT;
+
+-- SECURITY DEFINER so the app (app_system) can trigger maintenance without DDL rights on tables.
+CREATE OR REPLACE FUNCTION public.maintain_partitions() RETURNS void
+LANGUAGE plpgsql SECURITY DEFINER
+SET search_path = pg_catalog, pg_temp
+AS $$
+DECLARE
+  monthly text[] := ARRAY['crawl_pages', 'usage_ledger', 'audit_logs'];
+  t text;
+  has_rows boolean;
+BEGIN
+  FOREACH t IN ARRAY monthly LOOP
+    PERFORM public.create_range_partitions(t, date_trunc('month', now())::date, 13, interval '1 month', 'YYYY_MM');
+  END LOOP;
+  PERFORM public.create_range_partitions('outbox_events', now()::date, 62, interval '1 day', 'YYYY_MM_DD');
+
+  FOREACH t IN ARRAY monthly || ARRAY['outbox_events'] LOOP
+    EXECUTE format('SELECT EXISTS (SELECT 1 FROM public.%I LIMIT 1)', t || '_default') INTO has_rows;
+    IF has_rows THEN
+      RAISE WARNING 'maintain_partitions: default partition %_default is not empty; rows are being captured out-of-window and must be moved', t;
+    END IF;
+  END LOOP;
+END $$;
+REVOKE ALL ON FUNCTION public.maintain_partitions() FROM PUBLIC;
+REVOKE ALL ON FUNCTION public.maintain_partitions() FROM app_api;
+GRANT EXECUTE ON FUNCTION public.maintain_partitions() TO app_system;
 
 -- ===== 11. Triggers: updated_at, immutability
 DO $$ DECLARE t text; BEGIN
@@ -600,27 +632,74 @@ CREATE POLICY templates_write ON templates FOR ALL    USING (org_id = current_or
 
 -- users has no org_id column, so visibility is derived: app_api may SELECT only rows of users who are
 -- members of the current org (which always includes the caller). All user mutations (signup, free-credit
--- stamp, profile updates) run through the app_system role (BYPASSRLS) — see the grants in section 13.
+-- stamp, profile updates) run through the app_system role (section 12b policies) — see the grants in section 13.
 ALTER TABLE users ENABLE ROW LEVEL SECURITY;
 ALTER TABLE users FORCE ROW LEVEL SECURITY;
 CREATE POLICY users_visibility ON users FOR SELECT USING (
   EXISTS (SELECT 1 FROM memberships m WHERE m.user_id = users.id AND m.org_id = current_org())
 );
 
--- webhook_events has no tenant column and no application-level access at all: app_system only (grants below).
+-- webhook_events has no tenant column: tenants have no access at all; only app_system may touch it.
+ALTER TABLE webhook_events ENABLE ROW LEVEL SECURITY;
+ALTER TABLE webhook_events FORCE ROW LEVEL SECURITY;
 
--- ===== 13. Grants (least privilege)
-GRANT USAGE ON SCHEMA public TO app_api, app_worker, app_system;
-GRANT SELECT, INSERT, UPDATE, DELETE ON ALL TABLES IN SCHEMA public TO app_api, app_worker, app_system;
-REVOKE UPDATE, DELETE ON audit_logs, usage_ledger FROM app_api, app_worker, app_system;
-REVOKE DELETE ON document_versions FROM app_api, app_worker;
-REVOKE ALL ON webhook_events FROM app_api, app_worker;
-REVOKE ALL ON users FROM app_worker;
-REVOKE INSERT, UPDATE, DELETE ON users FROM app_api;   -- app_api keeps SELECT only, RLS-filtered (section 12)
-GRANT EXECUTE ON ALL FUNCTIONS IN SCHEMA public TO app_api, app_worker, app_system;
--- Partitions are never queried directly; privileges are granted on parents only. Revoke them on children:
-DO $$ DECLARE r record; BEGIN
-  FOR r IN SELECT c.relname FROM pg_class c JOIN pg_inherits i ON i.inhrelid = c.oid WHERE c.relkind = 'r' LOOP
-    EXECUTE format('REVOKE ALL ON %I FROM app_api, app_worker', r.relname);
+-- ===== 12b. app_system per-table policies (no BYPASSRLS anywhere)
+-- app_system is the cross-tenant worker/identity role. Instead of a blanket bypass it gets an
+-- explicit policy per table it legitimately touches. Tables absent from this list are denied to
+-- app_system by RLS. RLS still forces row checks for app_api; privileges in section 13 bound both.
+DO $$ DECLARE t text; BEGIN
+  FOREACH t IN ARRAY ARRAY[
+    'users','organizations','memberships','credit_accounts','usage_ledger','api_keys',
+    'share_links','documents','generation_runs','run_stages','reference_sources','crawl_pages',
+    'subscriptions','webhook_events','outbox_events','audit_logs','failed_jobs'
+  ] LOOP
+    EXECUTE format('CREATE POLICY app_system_all ON %I FOR ALL TO app_system USING (true) WITH CHECK (true)', t);
   END LOOP;
 END $$;
+
+-- ===== 13. Grants (least privilege)
+-- Explicit CONNECT for the runtime roles (no-op where PUBLIC keeps CONNECT, which we do not revoke).
+DO $$ BEGIN
+  EXECUTE format('GRANT CONNECT ON DATABASE %I TO app_api, app_system', current_database());
+END $$;
+REVOKE ALL ON SCHEMA public FROM PUBLIC;
+GRANT USAGE ON SCHEMA public TO app_api, app_system;
+GRANT SELECT, INSERT, UPDATE, DELETE ON ALL TABLES IN SCHEMA public TO app_api, app_system;
+REVOKE UPDATE, DELETE ON audit_logs, usage_ledger FROM app_api, app_system;
+REVOKE DELETE ON document_versions FROM app_api;
+REVOKE ALL ON webhook_events FROM app_api;
+REVOKE INSERT, UPDATE, DELETE ON users FROM app_api;   -- app_api keeps SELECT only, RLS-filtered (section 12)
+-- The migration runner's bookkeeping table is not for app roles at all.
+DO $$ BEGIN
+  IF to_regclass('public.schema_migrations') IS NOT NULL THEN
+    EXECUTE 'REVOKE ALL ON public.schema_migrations FROM app_api, app_system';
+  END IF;
+END $$;
+GRANT EXECUTE ON ALL FUNCTIONS IN SCHEMA public TO app_api, app_system;
+-- ...but the partition maintenance entry points stay app_system-only (A6).
+REVOKE EXECUTE ON FUNCTION public.maintain_partitions() FROM app_api, PUBLIC;
+REVOKE EXECUTE ON FUNCTION public.create_range_partitions(text, date, integer, interval, text) FROM app_api, PUBLIC;
+REVOKE EXECUTE ON FUNCTION public.create_hash_partitions(text, integer) FROM app_api, PUBLIC;
+-- Partitions are never queried directly; privileges are granted on parents only. Revoke them on children entirely:
+DO $$ DECLARE r record; BEGIN
+  FOR r IN SELECT c.relname FROM pg_class c JOIN pg_inherits i ON i.inhrelid = c.oid WHERE c.relkind = 'r' LOOP
+    EXECUTE format('REVOKE ALL ON %I FROM app_api, app_system', r.relname);
+  END LOOP;
+END $$;
+-- Retired role: nothing may reference it. RLS still forces row checks for app_api; app_system is bounded by section 12b.
+DO $$ BEGIN
+  IF EXISTS (SELECT 1 FROM pg_roles WHERE rolname = 'app_worker') THEN
+    DROP OWNED BY app_worker;
+    DROP ROLE app_worker;
+  END IF;
+END $$;
+
+-- Fail loudly if the role attributes regressed (defense in depth for existing clusters re-running this file).
+DO $$ BEGIN
+  IF EXISTS (SELECT 1 FROM pg_roles WHERE rolname IN ('app_api','app_system') AND (rolsuper OR rolbypassrls)) THEN
+    RAISE EXCEPTION 'app role is superuser or has BYPASSRLS';
+  END IF;
+END $$;
+
+-- Initial partition maintenance, now that everything exists. The server re-runs this at boot and every 24h.
+SELECT public.maintain_partitions();

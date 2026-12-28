@@ -44,6 +44,8 @@ export const env = {
   ),
   dbRolePasswordApi: str("DB_ROLE_PASSWORD_API", "app_api_dev"),
   dbRolePasswordSystem: str("DB_ROLE_PASSWORD_SYSTEM", "app_system_dev"),
+  // Optional PEM CA bundle for managed Postgres (path to a file, or the PEM itself).
+  databaseSslCa: str("DATABASE_SSL_CA", ""),
 
   // --- auth ---
   jwtSecret: str("JWT_SECRET", "dev-only-change-me"),

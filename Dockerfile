@@ -23,8 +23,8 @@ RUN npm ci --omit=dev --workspace server --include-workspace-root --ignore-scrip
     && mkdir -p /app/server/.data \
     && chown -R node:node /app/server/.data
 COPY --from=build --chown=node:node /app/server/dist ./server/dist
-COPY --chown=node:node scripts/init_db.sql ./scripts/init_db.sql
 COPY --chown=node:node scripts/migrate.mjs ./scripts/migrate.mjs
+COPY --chown=node:node scripts/db-roles.mjs ./scripts/db-roles.mjs
 COPY --chown=node:node migrations ./migrations
 USER node
 EXPOSE 8787

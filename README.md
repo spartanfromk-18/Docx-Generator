@@ -5,7 +5,7 @@
 - **PRD** — executive thesis, personas, metrics, P0/P1/P2 stories with GIVEN/WHEN/THEN acceptance criteria, NFRs, edge-case matrix
 - **TRD** — topology, stack justification, caching blueprint, API contract, security, observability, CI/CD
 - **UI/UX** — information architecture, flows, component inventory, interaction states, design tokens, WCAG 2.2 AA checklist
-- **SCHEMA** — Mermaid ERD + copy-pasteable PostgreSQL DDL, validated against a real database
+- **SCHEMA** — Mermaid ERD + copy-pasteable PostgreSQL DDL, checked by a text-level DDL parser (the generated SQL is not executed against a database)
 
 Built from the full SpecForge blueprint (`00`–`04` docs + `05_schema.sql`): multi-tenant with RLS, reserve-then-settle credit ledger, checkpointed stage-graph pipeline with leases and retries, transactional outbox, SSRF-hardened crawler, SSE streaming with resume, immutable document versions, DOCX/MD/ZIP exports, and share links.
 
@@ -35,7 +35,7 @@ docker compose up --build -d
 
 The image runs with `NODE_ENV=production` and refuses to boot without `JWT_PRIVATE_KEY_B64`; the command above generates a throwaway local key. Generate a real one the same way and store it in your host's secret store for any shared environment.
 
-`scripts/init_db.sql` (the exact DDL from the spec: 24 tables, hash/range partitioning, RLS, grants) is applied automatically on first boot. The API connects as the `app_api` / `app_system` roles and sets `SET LOCAL app.org_id` per transaction, so Postgres row-level security enforces tenant isolation independently of application code.
+The schema (`migrations/0001.sql` + `0002.sql`: 24 tables, hash/range partitioning, RLS, grants) is applied with `npm run db:migrate` (session-pooler URL), and the runtime role logins with `npm run db:roles` — never automatically at boot. The API connects only as the `app_api` / `app_system` roles and sets `SET LOCAL app.org_id` per transaction, so Postgres row-level security enforces tenant isolation independently of application code.
 
 ## Configuration
 
@@ -125,7 +125,7 @@ Base URL `http://localhost:8787/v1`. Mutating requests require an `Idempotency-K
 
 ```
 specforge/
-├─ scripts/            init_db.sql (spec DDL), dev.mjs (runs api+web)
+├─ scripts/            migrate.mjs, db-roles.mjs, dev.mjs (runs api+web)
 ├─ server/             Fastify API (node --test suites in server/test/)
 ├─ web/                React SPA (Vite, TanStack Query)
 ├─ docker-compose.yml  Postgres 16 + pgvector, server, web
@@ -153,7 +153,7 @@ git push -u origin main
 | Crawler SSRF guard | REAL, TESTED | `crawler.test.ts` + `crawl-security.test.ts`: private IPv4/IPv6, `169.254.169.254`, DNS rebinding (every resolved address checked), redirect-to-internal, robots.txt, prompt-injection scan |
 | Crawler on a live public URL | NOT YET TESTED | Guard is unit-tested with injected DNS/fetch; no real crawl performed in tests |
 | LLM (Anthropic / OpenAI / NVIDIA NIM / mock) | MOCK BY DEFAULT | `mock` provider is deterministic and offline; real adapters exist behind `ANTHROPIC_API_KEY`/`OPENAI_API_KEY`/`NVIDIA_API_KEY` (`NIM_MODEL` pinned, startup `/v1/models` check, 429 backoff) |
-| Database (PostgreSQL 16 + pgvector + RLS) | REAL, TESTED | CI runs the full suite with `USE_MEMORY_DB=false` against a `pgvector/pgvector:pg16` service after loading `scripts/init_db.sql` (`.github/workflows/ci.yml`); also verified locally on PostgreSQL 16.14 + pgvector 0.8.7: 56/56 tests pass, RLS/FORCE RLS + append-only ledger + role grants verified |
+| Database (PostgreSQL 16 + pgvector + RLS) | REAL, TESTED | CI runs the full suite with `USE_MEMORY_DB=false` against a `pgvector/pgvector:pg16` service after applying `migrations/` with the versioned runner (`.github/workflows/ci.yml`); also verified locally on PostgreSQL 16 + pgvector 0.8.7: RLS/FORCE RLS + append-only ledger + role grants verified |
 | Billing (provider-neutral, OFF by default) | NOT ENABLED, TESTED | `BILLING_ENABLED=false` by default: purchase UI hidden, no payment secrets required, 3 free credits work. `server/test/billing.test.ts`: boot guard, valid/invalid/tampered/missing/expired signatures, duplicate replay, out-of-order events, amount-mismatch, refund (debit unspent, never below reserved), dispute (freeze runs + flag org), redirect-alone-grants-nothing, admin grant, `MAX_USERS` cap. Only `mock`/`test` adapters exist; a real provider is added when payments go live |
 | UI flow tests | NOT YET TESTED | 56 server tests pass (API smoke incl.); no browser test runner yet |
 | Email / magic-link login | NOT PLANNED | Replaced by GitHub + Google OAuth (change order 2026-12-03): authorization-code flow, state + PKCE, verified email required, accounts linked by verified email. Dev login (`POST /v1/auth/dev-login`) remains the non-production entry point and is disabled in production |
@@ -166,6 +166,6 @@ git push -u origin main
 | `01_PRD.docx` FR-1…FR-14 | Signup grant, guided intake, streaming docs, Reference Mode preview+confirm, credits/plans, exports, consistency review |
 | `02_TRD_Scalability_Architecture.docx` §2.2–2.6 | Stage graph + DLQ-style failed_jobs, outbox, circuit breakers, rate limits, error envelope, RBAC + ABAC, API-key `sf_live_*` format |
 | `03_UIUX_Frontend_Architecture.docx` §3 | Exact design tokens, run lifecycle UX (live rail, outline, reconnect, pause), state matrix, J/K navigation |
-| `04/05_schema` | `scripts/init_db.sql` applied verbatim; repository mirrors composite tenant FKs, ledger immutability, version immutability |
+| `04/05_schema` | `migrations/0001.sql` applied verbatim; repository mirrors composite tenant FKs, ledger immutability, version immutability |
 
 *Generated per the SpecForge blueprint — Mode A, all four sections, no placeholders.*

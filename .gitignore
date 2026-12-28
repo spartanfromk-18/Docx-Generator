@@ -23,6 +23,9 @@ npm-debug.log*
 # Coverage
 coverage/
 
+# Local-only notes/secrets
+.specforge-local.md
+
 # OS / editor
 .DS_Store
 Thumbs.db
