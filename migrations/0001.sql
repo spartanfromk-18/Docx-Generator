@@ -687,10 +687,16 @@ DO $$ DECLARE r record; BEGIN
   END LOOP;
 END $$;
 -- Retired role: nothing may reference it. RLS still forces row checks for app_api; app_system is bounded by section 12b.
+-- On a shared cluster another database may still hold privileges for app_worker; that must not block
+-- this migration, so dependent_objects_still_exist downgrades to a notice and the role is left in place.
 DO $$ BEGIN
   IF EXISTS (SELECT 1 FROM pg_roles WHERE rolname = 'app_worker') THEN
-    DROP OWNED BY app_worker;
-    DROP ROLE app_worker;
+    BEGIN
+      DROP OWNED BY app_worker;
+      DROP ROLE app_worker;
+    EXCEPTION WHEN dependent_objects_still_exist THEN
+      RAISE NOTICE 'app_worker still has dependencies in another database of this cluster; leaving the role in place';
+    END;
   END IF;
 END $$;
 
