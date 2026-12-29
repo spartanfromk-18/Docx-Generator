@@ -117,6 +117,8 @@ export interface Repo {
   updateRun(orgId: string, id: string, patch: Partial<RunRow>): Promise<RunRow | null>;
   updateRunSystem(runId: string, patch: Partial<RunRow>): Promise<RunRow | null>;
   countActiveRuns(orgId: string): Promise<number>;
+  /** Credits settled (actual spend) for this org at/after the given ISO timestamp — daily spend cap (R6). */
+  sumSettledCreditsSince(orgId: string, sinceIso: string): Promise<number>;
   /** Engine scan: runs that still need work, across all tenants (system role per TRD Q9). */
   listOpenRunIds(): Promise<string[]>;
 

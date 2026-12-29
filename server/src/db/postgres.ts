@@ -521,6 +521,14 @@ export class PostgresRepo implements Repo {
     );
     return Number(r?.n ?? 0);
   }
+  async sumSettledCreditsSince(orgId: string, sinceIso: string): Promise<number> {
+    const r = await this.one<Record<string, unknown>>(
+      orgId,
+      "SELECT coalesce(sum(amount), 0) AS total FROM usage_ledger WHERE org_id = $1 AND entry_type = 'settle' AND created_at >= $2::timestamptz",
+      [orgId, sinceIso],
+    );
+    return Number(r?.total ?? 0);
+  }
   async listOpenRunIds(): Promise<string[]> {
     const rows = await this.many<Record<string, unknown>>(
       null,

@@ -3,7 +3,7 @@ import type { FastifyInstance, FastifyReply, FastifyRequest } from "fastify";
 import { createRunSchema } from "../schemas.js";
 import type { RouteDeps } from "./deps.js";
 import { parseBody, requireAuth, requireRole } from "./helpers.js";
-import { notFound, unprocessable, tooManyRequests, badRequest, conflict } from "../errors.js";
+import { notFound, unprocessable, tooManyRequests, badRequest, conflict, capacity } from "../errors.js";
 import { CONCURRENT_RUN_LIMITS, plannedStages, runCost, STAGE_COSTS } from "../services/credits.js";
 import { writeAudit, auditEntry, emitEvents, outboxEvent } from "../services/audit.js";
 import { plannedStageRow } from "./runHelpers.js";
@@ -17,6 +17,14 @@ export function registerRunRoutes(app: FastifyInstance, deps: RouteDeps): void {
   app.post("/v1/projects/:id/runs", async (request, reply) => {
     const auth = await requireAuth(deps, request);
     requireRole(auth, "editor");
+
+    // R6 operator kill-switch: stop all new spend instantly (documented emergency
+    // stop). Read at request time so the operator can toggle it without re-wiring.
+    // Cancel/retry of existing runs stay available on purpose.
+    if (["1", "true", "yes", "on"].includes((process.env.SPECFORGE_KILL_SWITCH ?? "").toLowerCase())) {
+      throw capacity("Run creation is disabled by the operator kill-switch (SPECFORGE_KILL_SWITCH).", 60);
+    }
+
     const { id } = request.params as { id: string };
     const project = await repo.getProject(auth.orgId, id);
     if (!project) throw notFound("Project not found.");
@@ -57,6 +65,29 @@ export function registerRunRoutes(app: FastifyInstance, deps: RouteDeps): void {
 
     const idea = body.idea ?? project.idea_text ?? "";
     const cost = runCost(body.mode, body.documents);
+
+    // R6 per-org daily spend cap: settled credits for the current UTC day plus
+    // this run's reservation must stay within MAX_DAILY_CREDITS_PER_ORG (0/unset = default 10k; explicit 0 disables).
+    const dailyCap = (() => {
+      const raw = process.env.MAX_DAILY_CREDITS_PER_ORG;
+      if (raw === undefined || raw === "") return 10_000;
+      const v = Number(raw);
+      return Number.isFinite(v) && v > 0 ? v : 0; // invalid/negative -> 0 (no cap)
+    })();
+    if (dailyCap > 0) {
+      const now = new Date();
+      const dayStartMs = Date.UTC(now.getUTCFullYear(), now.getUTCMonth(), now.getUTCDate());
+      const settledToday = await repo.sumSettledCreditsSince(auth.orgId, new Date(dayStartMs).toISOString());
+      if (settledToday + cost > dailyCap) {
+        throw tooManyRequests(
+          "DAILY_SPEND_CAP",
+          "This organization has reached its daily spend cap.",
+          Math.max(1, Math.ceil((dayStartMs + 86_400_000 - Date.now()) / 1000)),
+          { settled_today: settledToday, cap: dailyCap, requested: cost },
+        );
+      }
+    }
+
     const runId = uuidv7();
     const now = nowIso();
     const stageNames = plannedStages(body.mode, body.documents);

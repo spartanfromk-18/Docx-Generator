@@ -371,6 +371,13 @@ export class MemoryRepo implements Repo {
       (r) => r.org_id === orgId && ["queued", "running", "paused_provider"].includes(r.status),
     ).length;
   }
+  async sumSettledCreditsSince(orgId: string, sinceIso: string): Promise<number> {
+    return r2(
+      this.ledger
+        .filter((e) => e.org_id === orgId && e.entry_type === "settle" && e.created_at >= sinceIso)
+        .reduce((sum, e) => sum + Number(e.amount), 0),
+    );
+  }
   async listOpenRunIds(): Promise<string[]> {
     return [...this.runs.values()]
       .filter((r) => ["queued", "running", "paused_provider"].includes(r.status))

@@ -34,7 +34,7 @@ export const payloadTooLarge = (message: string, details: Record<string, unknown
 export const unprocessable = (code: string, message: string, details: Record<string, unknown> | null = null) =>
   new ApiError(422, code, message, details);
 export const tooManyRequests = (
-  code: "RATE_LIMITED" | "CONCURRENCY_LIMIT",
+  code: "RATE_LIMITED" | "CONCURRENCY_LIMIT" | "DAILY_SPEND_CAP",
   message: string,
   retryAfterSec: number,
   details: Record<string, unknown> | null = null,
