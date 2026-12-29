@@ -33,6 +33,7 @@ import { registerExportRoutes } from "./routes/exports.js";
 import { registerShareRoutes } from "./routes/share.js";
 import { registerBillingRoutes } from "./routes/billing.js";
 import { assertBillingConfig, resolveBillingConfig } from "./services/payments.js";
+import { assertProductionBootConfig } from "./productionGuards.js";
 import { registerApiKeyRoutes } from "./routes/apiKeys.js";
 import { registerHealthRoutes } from "./routes/health.js";
 import { seed } from "./seed.js";
@@ -46,6 +47,19 @@ export interface AppDeps {
 
 /** Build and wire the full application without listening or seeding. */
 export async function createApp(): Promise<AppDeps> {
+  // Fail fast on insecure production configuration (R6): memory DB, weak JWT
+  // secret, loopback CORS, mock-only LLM chain, short-DB-password escape hatch,
+  // dev-login override. Subsystem-specific guards run right after.
+  assertProductionBootConfig({
+    nodeEnv: env.nodeEnv,
+    useMemoryDb: env.useMemoryDb,
+    jwtSecret: env.jwtSecret,
+    corsOrigin: env.corsOrigin,
+    llmProviderOrder: env.llmProviderOrder,
+    allowShortDbRolePasswords: (process.env.ALLOW_SHORT_DB_ROLE_PASSWORDS ?? "").trim() === "1",
+    devLoginOverrideEnabled: ["1", "true", "yes", "on"].includes((process.env.SPECFORGE_ENABLE_DEV_LOGIN ?? "").toLowerCase()),
+  });
+
   // Validate configured NIM models before accepting traffic.
   await assertNimStartup(process.env);
 
