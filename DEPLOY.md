@@ -145,17 +145,41 @@ Store the dump in encrypted, access-controlled object storage. The dump contains
 
 ### Restore drill
 
-1. Create an empty isolated database and set `RESTORE_DATABASE_URL` to its session-pooler URL through the secret store.
-2. Restore the dump:
+> `pg_restore --clean` **drops every object in the target database** before restoring. Never point `RESTORE_DATABASE_URL` at the production database or at any database you are not prepared to wipe.
+
+1. Create an empty isolated database (never the production database) and set `RESTORE_DATABASE_URL` to its session-pooler URL and `RESTORE_DATABASE_NAME` to that database's name through the secret store.
+2. Preflight the target. Refuse to continue if the URL is unset, matches a live runtime/migration URL, or the connection is not the isolated restore database:
+
+   ```bash
+   : "${RESTORE_DATABASE_URL:?set RESTORE_DATABASE_URL to the isolated restore database}"
+   : "${RESTORE_DATABASE_NAME:?set RESTORE_DATABASE_NAME to the isolated restore database name}"
+   if [ "$RESTORE_DATABASE_URL" = "${DATABASE_URL:-}" ] || [ "$RESTORE_DATABASE_URL" = "${MIGRATION_DATABASE_URL:-}" ]; then
+     echo "Refusing restore: RESTORE_DATABASE_URL matches a live database URL" >&2; exit 1
+   fi
+   actual_name="$(psql "$RESTORE_DATABASE_URL" --set=ON_ERROR_STOP=1 -Atc 'SELECT current_database()')"
+   if [ "$actual_name" != "$RESTORE_DATABASE_NAME" ]; then
+     echo "Refusing restore: connected database '$actual_name' is not RESTORE_DATABASE_NAME" >&2; exit 1
+   fi
+   ```
+
+3. On a **fresh cluster**, create the runtime roles first by applying migrations to the isolated database (`MIGRATION_DATABASE_URL="$RESTORE_DATABASE_URL" npm run db:migrate`). The dump contains no cluster-level roles, so restoring it onto a cluster without `app_api`/`app_system` would fail. Skip this only when those roles already exist on the target cluster.
+4. Restore the dump:
 
    ```bash
    pg_restore --clean --if-exists --no-owner --dbname="$RESTORE_DATABASE_URL" specforge-backup.dump
    ```
 
-3. Verify the schema, row counts, RLS policies, and application connectivity in the isolated database.
-4. Record the restore duration and data loss window (RPO), then update the runbook with the verified result.
+5. Set the runtime role logins/passwords from the secret store (required on a fresh cluster, and after any restore so the logins match the stored secrets):
 
-For a production restore, stop writes, restore to a new database, validate it, point both runtime and migration URLs at the restored database, and redeploy one API instance. See `ROLLBACK.md`.
+   ```bash
+   MIGRATION_DATABASE_URL="$RESTORE_DATABASE_URL" DB_ROLE_PASSWORD_API=... DB_ROLE_PASSWORD_SYSTEM=... npm run db:roles
+   ```
+
+   Role passwords are cluster-level and are not stored in the dump; `db:roles` enables LOGIN, sets both passwords, and verifies each role can connect.
+6. Verify the schema (including `public.schema_migrations`), row counts, RLS policies, role logins, and application connectivity (`/v1/health/deep` or the test suite) in the restored database.
+7. Record the restore duration and data loss window (RPO), then update the runbook with the verified result.
+
+For a production restore, stop writes, restore to a **new** database (never over the live production database; `pg_restore --clean` would drop every table there), validate it, point both runtime and migration URLs at the restored database, and redeploy one API instance. See `ROLLBACK.md`.
 
 ## Release checklist
 
