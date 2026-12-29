@@ -1,4 +1,5 @@
 import type { FastifyInstance, FastifyReply, FastifyRequest } from "fastify";
+import { getSentry } from "./observability/sentry.js";
 
 /** TRD §2.4 error envelope + status catalogue. */
 export class ApiError extends Error {
@@ -81,6 +82,9 @@ export function registerErrorHandling(app: FastifyInstance): void {
       return;
     }
     request.log.error({ err }, "unhandled error");
+    // R6: report unexpected errors to Sentry (no-op when SENTRY_DSN is unset;
+    // the adapter redacts secrets before anything leaves the process).
+    getSentry().capture(err, { requestId: request.id });
     reply.code(500).send({
       error: {
         code: "INTERNAL",
