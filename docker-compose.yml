@@ -46,14 +46,18 @@ services:
       migrate:
         condition: service_completed_successfully
     environment:
+      # This compose file is a local-development stack, never production. The
+      # image defaults to NODE_ENV=production, which refuses a DATABASE_URL
+      # without TLS and would make `docker compose up` unable to boot.
+      NODE_ENV: development
       PORT: "8787"
       USE_MEMORY_DB: "false"
       DATABASE_URL: postgresql://specforge:specforge_pwd@db:5432/specforge
+      # 16+ chars so the runtime guards accept them in any environment.
       DB_ROLE_PASSWORD_API: local_dev_api_password
       DB_ROLE_PASSWORD_SYSTEM: local_dev_system_password
       JWT_SECRET: dev-only-change-me
-      # Production-shaped image runs with NODE_ENV=production and refuses to boot
-      # without an RS256 key. Generate one with: node scripts/gen-keys.mjs
+      # Generate a throwaway local key with: node scripts/gen-keys.mjs
       JWT_PRIVATE_KEY_B64: ${JWT_PRIVATE_KEY_B64:?Set JWT_PRIVATE_KEY_B64 first (generate: node scripts/gen-keys.mjs)}
       LLM_PROVIDER_ORDER: mock
       SPECFORGE_MOCK_SPEED: "1"

@@ -1,6 +1,6 @@
 import { createHash, randomBytes, timingSafeEqual } from "node:crypto";
 
-/** UUIDv7 (time-ordered) matching the uuid_v7() function in scripts/init_db.sql. */
+/** UUIDv7 (time-ordered) matching the uuid_v7() function in migrations/0001.sql. */
 export function uuidv7(): string {
   const ts = Date.now();
   const rand = randomBytes(10);

@@ -1,0 +1,23 @@
+# Weekly grouped dependency updates. The repo is an npm workspace with one
+# lockfile at the root, so a single npm entry covers both server and web.
+# Majors are never grouped: they arrive as individual PRs needing human review.
+version: 2
+
+updates:
+  - package-ecosystem: npm
+    directory: /
+    schedule:
+      interval: weekly
+    open-pull-requests-limit: 10
+    groups:
+      npm-minor-and-patch:
+        patterns: ["*"]
+        update-types: ["minor", "patch"]
+
+  - package-ecosystem: github-actions
+    directory: /
+    schedule:
+      interval: weekly
+    groups:
+      github-actions:
+        patterns: ["*"]

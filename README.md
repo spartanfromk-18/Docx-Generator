@@ -33,7 +33,7 @@ docker compose up --build -d
 # api  -> http://localhost:8787/v1/health/deep
 ```
 
-The image runs with `NODE_ENV=production` and refuses to boot without `JWT_PRIVATE_KEY_B64`; the command above generates a throwaway local key. Generate a real one the same way and store it in your host's secret store for any shared environment.
+The compose file is a **local-development** stack: the `server` service sets `NODE_ENV=development`, because the image defaults to `NODE_ENV=production` and production refuses a `DATABASE_URL` without TLS — which a local container cannot provide. The role passwords stay 16+ characters so the runtime guards behave exactly as in production. The command above generates a throwaway local `JWT_PRIVATE_KEY_B64`; generate a real one the same way and store it in your host's secret store for any shared environment.
 
 The schema (`migrations/0001.sql` + `0002.sql`: 24 tables, hash/range partitioning, RLS, grants) is applied with `npm run db:migrate` (session-pooler URL), and the runtime role logins with `npm run db:roles` — never automatically at boot. The API connects only as the `app_api` / `app_system` roles and sets `SET LOCAL app.org_id` per transaction, so Postgres row-level security enforces tenant isolation independently of application code.
 

@@ -142,7 +142,7 @@ export const llmDocumentSchema = z.object({
 });
 
 export const llmGlossarySchema = z.object({
-  canonical: z.record(z.string().min(2).max(60)),
+  canonical: z.record(z.string(), z.string().min(2).max(60)),
   entities: z
     .array(z.object({ name: z.string().min(2).max(60), definition: z.string().min(10).max(400) }))
     .min(2)

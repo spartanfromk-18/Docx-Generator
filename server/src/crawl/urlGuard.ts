@@ -1,4 +1,5 @@
 import { lookup } from "node:dns/promises";
+import type { LookupAddress } from "node:dns";
 import { isIP } from "node:net";
 import { ApiError } from "../errors.js";
 
@@ -73,15 +74,20 @@ export interface GuardedUrl {
   origin: string;
 }
 
-/** Injectable seams for tests (DNS rebinding, redirect chains) — default to the real ones. */
+/** Injectable seams for tests (DNS rebinding, redirect chains) — default to the real ones.
+ * Typed to the exact call shapes the guard uses, not `typeof lookup`/`typeof fetch`:
+ * those multi-overload types reject valid single-signature fakes. The real
+ * dns.lookup and global fetch remain assignable to these seams. */
 export interface GuardDeps {
-  lookupFn?: typeof lookup;
-  fetchFn?: typeof fetch;
+  lookupFn?: (hostname: string, options: { all: true; verbatim?: boolean }) => Promise<LookupAddress[]>;
+  fetchFn?: (url: string, init?: RequestInit) => Promise<Response>;
 }
 
 /** Parse + resolve + validate. Throws URL_BLOCKED / URL_INVALID before any fetch. */
 export async function assertPublicUrl(rawUrl: string, deps: GuardDeps = {}): Promise<GuardedUrl> {
-  const resolve = deps.lookupFn ?? lookup;
+  // Annotated with the seam type: the bare union with typeof lookup would make
+  // the call resolve to the single-address overload's return type.
+  const resolve: NonNullable<GuardDeps["lookupFn"]> = deps.lookupFn ?? lookup;
   let u: URL;
   try {
     u = new URL(rawUrl.trim());

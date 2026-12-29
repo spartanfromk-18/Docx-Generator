@@ -1,0 +1,31 @@
+# Fails when a NEW high or critical vulnerability appears in PRODUCTION
+# dependencies (--omit=dev). Dev-only findings (vite, tsx tooling) are handled
+# by dependabot, not by this gate. Runs on every push to main, every PR, and
+# weekly so a newly published advisory is caught even without a code change.
+name: Dependency audit (production)
+
+on:
+  push:
+    branches: [ main ]
+  pull_request:
+    branches: [ main ]
+  schedule:
+    - cron: "37 6 * * 1"
+
+jobs:
+  audit:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+
+      - name: Setup Node.js
+        uses: actions/setup-node@v4
+        with:
+          node-version: 22
+          cache: 'npm'
+
+      - name: Install dependencies
+        run: npm ci
+
+      - name: npm audit (production deps, high and critical)
+        run: npm audit --omit=dev --audit-level=high

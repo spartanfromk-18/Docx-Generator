@@ -9,6 +9,7 @@
     "start": "node dist/index.js",
     "seed": "tsx src/seed.ts",
     "typecheck": "tsc -p tsconfig.json --noEmit",
+    "typecheck:tests": "tsc -p tsconfig.test.json",
     "test": "node --import tsx --test --test-concurrency=1",
     "nim:models": "tsx src/llm/nimModels.ts"
   },
@@ -19,7 +20,7 @@
     "fastify": "^5.0.1",
     "jose": "^5.9.3",
     "pg": "^8.13.0",
-    "zod": "^3.23.8"
+    "zod": "^4.6.7"
   },
   "devDependencies": {
     "@types/archiver": "^6.0.2",

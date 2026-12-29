@@ -7,8 +7,12 @@ import { env } from "../src/env.ts";
 import { PostgresRepo } from "../src/db/postgres.ts";
 // @ts-expect-error -- the migration runner is an intentional plain-ESM operational script.
 import { runMigrations } from "../../scripts/migrate.mjs";
+// @ts-expect-error -- the db-roles script is an intentional plain-ESM operational script.
+import { roleLogin, verifyLogin } from "../../scripts/db-roles.mjs";
 
-const migrationUrl = process.env.MIGRATION_DATABASE_URL;
+// Empty string when unset: the suite is skipped in that case, so before()/after()
+// never run and no code path ever connects with an empty URL.
+const migrationUrl = process.env.MIGRATION_DATABASE_URL ?? "";
 const requiresMigrations = !migrationUrl;
 const repositoryMigrations = fileURLToPath(new URL("../../migrations", import.meta.url));
 const dbRolesScript = fileURLToPath(new URL("../../scripts/db-roles.mjs", import.meta.url));
@@ -172,7 +176,7 @@ describe("runtime database roles", { skip: requiresMigrations ? "requires MIGRAT
     const children = await admin.query(`
       SELECT c.relname FROM pg_class c JOIN pg_inherits i ON i.inhrelid = c.oid
        WHERE c.relkind = 'r' LIMIT 5`);
-    assert.ok(children.rowCount > 0);
+    assert.ok((children.rowCount ?? 0) > 0);
     for (const row of children.rows) {
       const name = String(row.relname);
       for (const role of ["app_api", "app_system"]) {
@@ -233,6 +237,24 @@ describe("runtime database roles", { skip: requiresMigrations ? "requires MIGRAT
       return client.connect().then(() => client.query("SELECT 1").then(() => client.end().then(() => true), () => client.end().then(() => false)), () => false);
     };
 
+    // A3 only means something when the server actually checks passwords: with
+    // trust authentication every login succeeds and "old password stops working"
+    // can never hold (it fails as a confusing "true !== false"). Probe first.
+    const probe = new pg.Client({
+      host: url.hostname, port: Number(url.port || 5432),
+      database: decodeURIComponent(url.pathname.replace(/^\//, "")),
+      user: "app_api", password: "definitely-wrong-password",
+      connectionTimeoutMillis: 5000,
+    });
+    const trusted = await probe.connect().then(() => true, () => false);
+    await probe.end().catch(() => undefined);
+    assert.ok(!trusted,
+      "the server accepted a wrong password for app_api, so authentication is 'trust'. " +
+      "This test needs password checking for the runtime roles: edit pg_hba.conf so the lines " +
+      "for app_api and app_system use scram-sha-256 (for example " +
+      "'host <database> app_api 127.0.0.1/32 scram-sha-256'), reload PostgreSQL, then re-run " +
+      "db:roles and this suite.");
+
     try {
       const rotated = runScript(rotatedApi, rotatedSystem);
       assert.equal(rotated.status, 0, `db:roles failed: ${rotated.stderr || rotated.stdout}`);
@@ -246,6 +268,12 @@ describe("runtime database roles", { skip: requiresMigrations ? "requires MIGRAT
       const restored = runScript(originalApi, originalSystem);
       assert.equal(restored.status, 0, `failed to restore role passwords: ${restored.stderr || restored.stdout}`);
     }
+  });
+
+  it("verifyLogin connects as the role itself, preserving the migration URL (A3b)", async () => {
+    const currentUser = await verifyLogin(migrationUrl, "app_api", env.dbRolePasswordApi);
+    assert.equal(currentUser, roleLogin(migrationUrl, "app_api"),
+      "verifyLogin must log in as the runtime role, not the migration user");
   });
 
   it("migrations and a PostgresRepo startup emit zero SQL errors (A7)", async () => {

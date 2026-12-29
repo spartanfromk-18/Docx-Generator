@@ -1,6 +1,6 @@
 import { describe, it } from "node:test";
 import assert from "node:assert/strict";
-import { generateKeyPairSync, generateKeyPairSync as genEc, createPublicKey } from "node:crypto";
+import { generateKeyPairSync, createPublicKey } from "node:crypto";
 import { calculateJwkThumbprint, importJWK } from "jose";
 import { derivePublicJwk, importPrivateKeyFromBase64 } from "../src/auth/env-key.js";
 
@@ -38,8 +38,9 @@ describe("importPrivateKeyFromBase64", () => {
   });
 
   it("rejects base64 of a valid but non-RSA key", async () => {
-    const { privateKey: ecPem } = genEc("ec", {
+    const { privateKey: ecPem } = generateKeyPairSync("ec", {
       namedCurve: "P-256",
+      publicKeyEncoding: { type: "spki", format: "pem" },
       privateKeyEncoding: { type: "pkcs8", format: "pem" },
     });
     const b64 = Buffer.from(ecPem, "utf8").toString("base64");

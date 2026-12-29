@@ -20,6 +20,7 @@
     "start": "npm run start --workspace server",
     "seed": "npm run seed --workspace server",
     "typecheck": "npm run typecheck --workspace server",
+    "typecheck:tests": "npm run typecheck:tests --workspace server",
     "docker:up": "docker compose up --build -d",
     "docker:down": "docker compose down",
     "nim:models": "npm run nim:models --workspace server",
