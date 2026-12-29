@@ -1,0 +1,30 @@
+# Secret scanning (R6): fails the workflow if any committed content looks like a
+# credential. Runs on every push to main and every pull request. Uses the
+# upstream gitleaks action with the repository's default rule set; a committed
+# .gitleaks.toml can add allowlists if a false positive ever appears.
+name: Gitleaks
+
+on:
+  push:
+    branches: [ main ]
+  pull_request:
+    branches: [ main ]
+
+permissions:
+  contents: read
+  pull-requests: read
+
+jobs:
+  gitleaks:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          # Full history so the scan covers every commit reachable from this ref,
+          # not just the checkout snapshot.
+          fetch-depth: 0
+
+      - name: Run gitleaks
+        uses: gitleaks/gitleaks-action@v2
+        env:
+          GITHUB_TOKEN: ${{ secrets.GITHUB_TOKEN }}
