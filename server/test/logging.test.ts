@@ -31,6 +31,7 @@ describe("redacting log stream", () => {
 
 describe("structured logs with request id (R6)", () => {
   let app: Awaited<ReturnType<typeof createApp>>["app"];
+  let repo: Awaited<ReturnType<typeof createApp>>["repo"];
   const chunks: string[] = [];
   const previousLogLevel = process.env.LOG_LEVEL;
 
@@ -38,6 +39,7 @@ describe("structured logs with request id (R6)", () => {
     process.env.LOG_LEVEL = "info";
     const deps = await createApp({ logStream: collectingStream(chunks) });
     app = deps.app;
+    repo = deps.repo;
     await app.ready();
   });
 
@@ -45,6 +47,7 @@ describe("structured logs with request id (R6)", () => {
     if (previousLogLevel === undefined) delete process.env.LOG_LEVEL;
     else process.env.LOG_LEVEL = previousLogLevel;
     await app.close();
+    await repo.close();
   });
 
   it("logs every request as JSON carrying the same request id as the response", async () => {
