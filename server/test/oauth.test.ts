@@ -59,7 +59,9 @@ function resetProvider(): void {
   };
   behavior = { down: false, tokenStatus: 200, profileStatus: 200 };
   tokenRequests = [];
-  process.env.MAX_USERS = "0";
+  // No sign-up cap for these tests. MAX_USERS=0 now means "sign-ups closed"
+  // (the emergency switch), so "unlimited" is expressed by leaving it unset.
+  delete process.env.MAX_USERS;
   process.env.NODE_ENV = "development";
   delete process.env.SPECFORGE_ENABLE_DEV_LOGIN;
 }

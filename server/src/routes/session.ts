@@ -53,9 +53,14 @@ async function completeSerializedUserLogin(deps: RouteDeps, request: FastifyRequ
   if (user?.deleted_at) throw forbidden("ACCOUNT_DISABLED", "This account is not available.");
   if (!user) {
     // Free-beta cost protection: MAX_USERS stops new sign-ups once reached.
-    const maxUsers = Number(process.env.MAX_USERS ?? "0");
-    if (Number.isFinite(maxUsers) && maxUsers > 0 && (await repo.countUsers()) >= maxUsers) {
-      throw forbidden("SIGNUPS_CLOSED", "Sign-ups are temporarily closed (user limit reached).");
+    // Unset or empty = unlimited. MAX_USERS=0 is the documented emergency switch:
+    // it closes sign-ups for every new identity, while existing users keep logging in.
+    const rawMaxUsers = process.env.MAX_USERS?.trim();
+    if (rawMaxUsers) {
+      const maxUsers = Number(rawMaxUsers);
+      if (Number.isFinite(maxUsers) && maxUsers >= 0 && (await repo.countUsers()) >= maxUsers) {
+        throw forbidden("SIGNUPS_CLOSED", "Sign-ups are temporarily closed.");
+      }
     }
     try {
       user = await repo.insertUser({

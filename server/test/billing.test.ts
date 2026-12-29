@@ -397,4 +397,43 @@ describe("MAX_USERS sign-up cap", () => {
       delete process.env.MAX_USERS;
     }
   });
+
+  it("MAX_USERS=0 closes sign-ups (emergency switch) but lets existing users log in", async () => {
+    process.env.MAX_USERS = "0";
+    try {
+      const closed = await app.inject({
+        method: "POST",
+        url: "/v1/auth/dev-login",
+        headers: anonHeaders({ "content-type": "application/json" }),
+        payload: JSON.stringify({ email: `emergency-${RUN}@specforge.dev` }),
+      });
+      assert.equal(closed.statusCode, 403, closed.body);
+      assert.equal(closed.json().error.code, "SIGNUPS_CLOSED");
+
+      const existing = await app.inject({
+        method: "POST",
+        url: "/v1/auth/dev-login",
+        headers: anonHeaders({ "content-type": "application/json" }),
+        payload: JSON.stringify({ email: "billing-test@specforge.dev" }),
+      });
+      assert.equal(existing.statusCode, 200, existing.body);
+    } finally {
+      delete process.env.MAX_USERS;
+    }
+  });
+
+  it("an unset or empty MAX_USERS means unlimited sign-ups", async () => {
+    for (const value of [undefined, ""]) {
+      if (value === undefined) delete process.env.MAX_USERS;
+      else process.env.MAX_USERS = value;
+      const open = await app.inject({
+        method: "POST",
+        url: "/v1/auth/dev-login",
+        headers: anonHeaders({ "content-type": "application/json" }),
+        payload: JSON.stringify({ email: `open-${RUN}-${value === undefined ? "unset" : "empty"}@specforge.dev` }),
+      });
+      assert.equal(open.statusCode, 200, `MAX_USERS=${JSON.stringify(value)}: ${open.body}`);
+    }
+    delete process.env.MAX_USERS;
+  });
 });

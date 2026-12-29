@@ -73,7 +73,10 @@ Never put a password, API key, JWT key, or database URL directly in this documen
 | `NIM_MAX_OUTPUT_TOKENS` | No | Per-request output cap; the adapter also enforces a hard upper bound. |
 | `LLM_ALLOW_NIM_FREE_TIER` | Production policy | Production refuses the NIM provider unless this is explicitly `1`. |
 | `BILLING_ENABLED` | Yes | Keep `false` while payments are deferred. |
-| `MAX_USERS` | No | Sign-up cap; unset or `0` means unlimited. |
+| `MAX_USERS` | No | Sign-up cap. Unset = unlimited. `0` is the emergency switch: it closes sign-ups to every new identity while existing users keep logging in. |
+| `SPECFORGE_KILL_SWITCH` | No | Emergency stop for spend. `1` refuses all new run creation with HTTP 503 `CAPACITY`; cancelling and retrying existing runs keeps working. |
+| `MAX_DAILY_CREDITS_PER_ORG` | No | Per-organization cap on credits settled per UTC day (default `10000`); further run creation gets HTTP 429 `DAILY_SPEND_CAP`. `0` disables the cap. |
+| `LOG_LEVEL` | No | Level of the structured JSON request logs. Defaults to `info` in production and `warn` elsewhere. Every line carries the request id. |
 | `SENTRY_DSN` | No | Error-tracking DSN; unset uses the no-op adapter. |
 | `SPECFORGE_DATA_DIR` | No | Writable scratch path. Use a persistent volume if the deployed auth build still relies on on-disk key material; the environment-key loader is the production target. |
 

@@ -52,7 +52,10 @@ Copy `.env.example` → `.env`. Highlights:
 | `JWT_PRIVATE_KEY_B64` | _(required in production)_ | Base64 of the RS256 PKCS8 PEM used to sign access/refresh tokens. Create with `node scripts/gen-keys.mjs`. In production the API refuses to boot without it; outside production an ephemeral in-memory key is generated. Never written to disk. |
 | `BILLING_ENABLED` | `false` | Payments are deferred. While `false`: no payment secrets required, purchase UI hidden ("billing coming soon"), 3 free credits work. When `true` the server refuses to boot without `PAYMENT_PROVIDER` + `PAYMENT_WEBHOOK_SECRET` |
 | `PAYMENT_PROVIDER` / `PAYMENT_WEBHOOK_SECRET` | empty | Provider adapter name + webhook HMAC secret. Only `mock`/`test` exist today (refused in production); credits are granted only from verified webhooks |
-| `MAX_USERS` | `0` (unlimited) | Stops new sign-ups once this many users exist (free-beta cap); existing users still log in |
+| `MAX_USERS` | unset (unlimited) | Stops new sign-ups once this many users exist (free-beta cap); existing users still log in. **`0` is the emergency switch**: it closes sign-ups to every new identity |
+| `SPECFORGE_KILL_SWITCH` | unset | **Emergency stop for spend.** `1` refuses all new run creation with HTTP 503 `CAPACITY`. Cancelling and retrying existing runs keeps working |
+| `MAX_DAILY_CREDITS_PER_ORG` | `10000` | Per-organization cap on credits settled per UTC day; further run creation gets HTTP 429 `DAILY_SPEND_CAP`. `0` disables the cap |
+| `LOG_LEVEL` | `info` in production, `warn` elsewhere | Level for the structured JSON request logs (pino). Every line carries the request id |
 | `PUBLIC_API_URL` / `WEB_URL` | `http://localhost:8787` / `http://localhost:5173` | Trusted OAuth `redirect_uri` base and post-login web URL; `WEB_URL` must match an allowed `CORS_ORIGIN` |
 | `GITHUB_CLIENT_ID` / `GITHUB_CLIENT_SECRET`, `GOOGLE_CLIENT_ID` / `GOOGLE_CLIENT_SECRET` | empty | Enable GitHub/Google OAuth; register the provider callbacks shown below |
 

@@ -82,7 +82,7 @@ export const env = {
   faults: str("SPECFORGE_FAULTS", ""), // e.g. "provider_outage"
 
   // --- billing (provider-neutral; resolved at createApp time from process.env in services/payments.ts) ---
-  // BILLING_ENABLED (default false), PAYMENT_PROVIDER (mock|test), PAYMENT_WEBHOOK_SECRET, MAX_USERS (0 = unlimited)
+  // BILLING_ENABLED (default false), PAYMENT_PROVIDER (mock|test), PAYMENT_WEBHOOK_SECRET, MAX_USERS (unset = unlimited; 0 = sign-ups closed)
 
   // --- exports ---
   dataDir: str("SPECFORGE_DATA_DIR", new URL("../.data/", import.meta.url).pathname.replace(/^\/([A-Za-z]:)/, "$1")),
