@@ -34,6 +34,7 @@ import { registerShareRoutes } from "./routes/share.js";
 import { registerBillingRoutes } from "./routes/billing.js";
 import { assertBillingConfig, resolveBillingConfig } from "./services/payments.js";
 import { assertProductionBootConfig } from "./productionGuards.js";
+import { createRedactingLogStream } from "./observability/logging.js";
 import { registerApiKeyRoutes } from "./routes/apiKeys.js";
 import { registerHealthRoutes } from "./routes/health.js";
 import { seed } from "./seed.js";
@@ -45,8 +46,13 @@ export interface AppDeps {
   hub: EventHub;
 }
 
+export interface CreateAppOptions {
+  /** Test seam: structured logs go here instead of stdout (already-redacted). */
+  logStream?: NodeJS.WritableStream;
+}
+
 /** Build and wire the full application without listening or seeding. */
-export async function createApp(): Promise<AppDeps> {
+export async function createApp(options: CreateAppOptions = {}): Promise<AppDeps> {
   // Fail fast on insecure production configuration (R6): memory DB, weak JWT
   // secret, loopback CORS, mock-only LLM chain, short-DB-password escape hatch,
   // dev-login override. Subsystem-specific guards run right after.
@@ -71,8 +77,13 @@ export async function createApp(): Promise<AppDeps> {
   // Fail fast in production when JWT_PRIVATE_KEY_B64 is absent/invalid.
   await assertAuthKeyConfig();
 
+  // R6: structured logs (pino JSON lines, request id on every request log).
+  // Level is read at call time so tests can raise it; info in production,
+  // warn elsewhere to keep development quiet. Every line passes through the
+  // secret redactor before it reaches the target stream.
+  const logLevel = (process.env.LOG_LEVEL ?? "").trim() || (env.nodeEnv === "production" ? "info" : "warn");
   const app = Fastify({
-    logger: false,
+    logger: { level: logLevel, stream: createRedactingLogStream(options.logStream ?? process.stdout) },
     bodyLimit: 2 * 1024 * 1024,
     requestIdHeader: "x-request-id",
     genReqId: () => crypto.randomUUID(),
@@ -107,6 +118,8 @@ export async function createApp(): Promise<AppDeps> {
   // route-level Cache-Control/ETag handling is untouched). The API serves JSON,
   // so a locked-down CSP is correct; HSTS only where TLS is mandatory anyway.
   app.addHook("onSend", async (request, reply, payload) => {
+    // Echo the request id so clients and logs can be correlated (R6).
+    if (!reply.hasHeader("x-request-id")) reply.header("x-request-id", String(request.id));
     if (!reply.hasHeader("X-Content-Type-Options")) reply.header("X-Content-Type-Options", "nosniff");
     if (!reply.hasHeader("X-Frame-Options")) reply.header("X-Frame-Options", "DENY");
     if (!reply.hasHeader("Referrer-Policy")) reply.header("Referrer-Policy", "no-referrer");
