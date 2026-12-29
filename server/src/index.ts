@@ -103,6 +103,21 @@ export async function createApp(): Promise<AppDeps> {
     exposedHeaders: ["ETag", "RateLimit-Limit", "RateLimit-Remaining", "RateLimit-Reset"],
   });
 
+  // R6: baseline security headers on every response (existing headers win, so
+  // route-level Cache-Control/ETag handling is untouched). The API serves JSON,
+  // so a locked-down CSP is correct; HSTS only where TLS is mandatory anyway.
+  app.addHook("onSend", async (request, reply, payload) => {
+    if (!reply.hasHeader("X-Content-Type-Options")) reply.header("X-Content-Type-Options", "nosniff");
+    if (!reply.hasHeader("X-Frame-Options")) reply.header("X-Frame-Options", "DENY");
+    if (!reply.hasHeader("Referrer-Policy")) reply.header("Referrer-Policy", "no-referrer");
+    if (!reply.hasHeader("Content-Security-Policy")) reply.header("Content-Security-Policy", "default-src 'none'; frame-ancestors 'none'");
+    if (!reply.hasHeader("Permissions-Policy")) reply.header("Permissions-Policy", "camera=(), microphone=(), geolocation=()");
+    if (env.nodeEnv === "production" && !reply.hasHeader("Strict-Transport-Security")) {
+      reply.header("Strict-Transport-Security", "max-age=31536000; includeSubDomains");
+    }
+    return payload;
+  });
+
   const repo = await createRepo();
   const hub = new EventHub();
   hub.startHeartbeat(15_000);
