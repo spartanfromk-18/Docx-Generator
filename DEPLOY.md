@@ -181,6 +181,10 @@ Store the dump in encrypted, access-controlled object storage. The dump contains
 
 For a production restore, stop writes, restore to a **new** database (never over the live production database; `pg_restore --clean` would drop every table there), validate it, point both runtime and migration URLs at the restored database, and redeploy one API instance. See `ROLLBACK.md`.
 
+### Verified restore drill
+
+Local drill against a disposable test database (PostgreSQL 16, `pg_dump`/`pg_restore` 16.15): `pg_dump --format=custom --no-owner` produced a ~1.1 MB dump in under a second. `pg_restore --clean --if-exists` onto the same (in-place) disposable database finished in ~24 seconds and reported 265 non-fatal errors, every one of the form `cannot drop inherited constraint ... of relation ...` from the declarative partition children (the parent's PK/unique constraints); an empty isolated restore target is unaffected by this. After the restore, `npm run db:roles` re-enabled and verified both runtime logins. Post-restore verification matched the pre-restore state exactly: 25 base tables, 24 tenant tables with RLS enabled and forced, identical policy sets, identical row counts, `schema_migrations` unchanged. The full application test suite passes on the restored database. Measured restore duration ~24s; simulated RPO for the drill `0` (identical point in time).
+
 ## Release checklist
 
 - Migration applied through the session pooler (`npm run db:migrate`).
